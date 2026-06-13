@@ -1,5 +1,7 @@
+mod config;
 mod db;
 mod import;
+mod ingest;
 mod models;
 mod queries;
 mod tui;

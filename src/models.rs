@@ -61,3 +61,17 @@ pub struct Entry {
 
 pub const DIRECTION_OUTGOING: u8 = 0u8;
 pub const DIRECTION_INCOMING: u8 = 1u8;
+
+/// Normalized, format-agnostic triple produced by the ingest resolver from one
+/// row of an arbitrary tabular dataset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawTriple {
+    pub source: String,
+    pub relation: String,
+    pub target: String,
+    pub source_label: Option<String>,
+    pub target_label: Option<String>,
+    pub relation_label: Option<String>,
+    /// Extra column values folded into the triple id hash (in config order).
+    pub dedup_values: Vec<String>,
+}
