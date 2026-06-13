@@ -41,24 +41,6 @@ impl NodeDegree {
 /// Separator byte for composite keys (e.g. node_id + SEP + triple_id)
 pub const KEY_SEPARATOR: u8 = 0x00;
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Entry {
-    pub id: String,
-    pub node1: String,
-    pub relation: String,
-    pub node2: String,
-    #[serde(rename = "node1;label")]
-    pub node1_label: String,
-    #[serde(rename = "node2;label")]
-    pub node2_label: String,
-    #[serde(rename = "relation;label")]
-    pub relation_label: String,
-    #[serde(rename = "relation;dimension")]
-    pub relation_dimension: Option<String>,
-    pub source: String,
-    pub sentence: String,
-}
-
 pub const DIRECTION_OUTGOING: u8 = 0u8;
 pub const DIRECTION_INCOMING: u8 = 1u8;
 

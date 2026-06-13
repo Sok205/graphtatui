@@ -27,20 +27,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Default: import pipeline
-    println!("Connecting to database at: {}", ROCKS_DB_PATH);
+    let cfg = config::DatasetConfig::load(Path::new("./dataset.toml"))?;
+    println!("Connecting to database at: {}", cfg.db_path);
 
-    let database = connect_to_db(ROCKS_DB_PATH)?;
+    let database = connect_to_db(&cfg.db_path)?;
     println!("Database connection successful!");
 
-    let path = Path::new("./data/cskg.tsv");
-    let mut stats = import::import_data(&database, path)?;
+    let mut stats = import::import_data(&database, &cfg)?;
 
     println!("\n=== Post-import compaction ===");
     import::compact_all_cfs(&database, &mut stats);
 
     stats.print_summary();
 
-    let size = import::dir_size(Path::new(ROCKS_DB_PATH));
+    let size = import::dir_size(Path::new(&cfg.db_path));
     println!("DB on disk:      {}", import::format_bytes(size));
 
     println!("\n=== RocksDB Per-CF Stats ===");

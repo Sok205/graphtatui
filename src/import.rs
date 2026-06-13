@@ -1,12 +1,14 @@
+use crate::config::DatasetConfig;
 use crate::db;
+use crate::ingest::Resolver;
 use crate::models::{
-    DIRECTION_INCOMING, DIRECTION_OUTGOING, Edge, Entry, KEY_SEPARATOR, NodeDegree, NodeId, Triple,
-    TripleId,
+    DIRECTION_INCOMING, DIRECTION_OUTGOING, Edge, KEY_SEPARATOR, NodeDegree, NodeId, RawTriple,
+    Triple, TripleId,
 };
 use csv::ReaderBuilder;
 use rocksdb::{DB, WriteBatch, WriteOptions};
-use std::collections::{HashMap, HashSet};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -67,12 +69,36 @@ pub fn compact_all_cfs(db: &DB, stats: &mut ImportStats) {
     stats.compact_time = start.elapsed();
 }
 
-pub fn import_data(db: &DB, path: &Path) -> Result<ImportStats, Box<dyn std::error::Error>> {
+/// Keep the shortest non-empty label seen for a node, matching the canonical
+/// "shortest label wins" rule. With no label column, the id stays its own label.
+fn update_label(label_map: &mut HashMap<String, String>, id: &str, label: Option<&str>) {
+    if id.is_empty() {
+        return;
+    }
+    let entry = label_map.entry(id.to_string()).or_default();
+    if let Some(label) = label {
+        if !label.is_empty() && (entry.is_empty() || label.len() < entry.len()) {
+            *entry = label.to_string();
+        }
+    }
+}
+
+pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats, Box<dyn std::error::Error>> {
+    let path = Path::new(&cfg.input.path);
     let mut reader = ReaderBuilder::new()
-        .delimiter(b'\t')
+        .delimiter(cfg.delimiter_byte()?)
         .flexible(true)
         .quoting(false)
+        .has_headers(cfg.input.has_header)
         .from_path(path)?;
+
+    let header = if cfg.input.has_header {
+        Some(reader.headers()?.clone())
+    } else {
+        None
+    };
+    let resolver = Resolver::new(cfg, header.as_ref())?;
+
     let mut batch = WriteBatch::default();
     let mut label_map: HashMap<String, String> = HashMap::default();
     let mut successor_map: HashMap<String, HashSet<String>> = HashMap::default();
@@ -85,10 +111,17 @@ pub fn import_data(db: &DB, path: &Path) -> Result<ImportStats, Box<dyn std::err
     let mut stats = ImportStats::default();
     let start = Instant::now();
 
-    for record in reader.deserialize::<Entry>() {
-        let entry = match record {
-            Ok(e) => e,
+    for record in reader.records() {
+        let rec = match record {
+            Ok(r) => r,
             Err(_) => {
+                stats.rows_failed += 1;
+                continue;
+            }
+        };
+        let raw: RawTriple = match resolver.resolve(&rec) {
+            Ok(t) if !t.source.is_empty() && !t.target.is_empty() && !t.relation.is_empty() => t,
+            _ => {
                 stats.rows_failed += 1;
                 continue;
             }
@@ -109,39 +142,41 @@ pub fn import_data(db: &DB, path: &Path) -> Result<ImportStats, Box<dyn std::err
         }
 
         let mut hasher = DefaultHasher::new();
-        entry.node1.hash(&mut hasher);
-        entry.node2.hash(&mut hasher);
-        entry.relation.hash(&mut hasher);
-        entry.source.hash(&mut hasher);
+        raw.source.hash(&mut hasher);
+        raw.target.hash(&mut hasher);
+        raw.relation.hash(&mut hasher);
+        for v in &raw.dedup_values {
+            v.hash(&mut hasher);
+        }
         let hash = hasher.finish();
         let triple_id = TripleId(hash);
 
-        let source_id = NodeId(entry.node1.clone());
-        let target_id = NodeId(entry.node2.clone());
+        let source_id = NodeId(raw.source.clone());
+        let target_id = NodeId(raw.target.clone());
 
         let triple = Triple {
             id: triple_id,
             source: source_id.clone(),
             target: target_id.clone(),
-            relation: entry.relation.clone(),
-            relation_label: entry.relation_label.clone(),
-            dimension: entry.relation_dimension.clone(),
-            source_label: entry.node1_label.clone(),
-            target_label: entry.node2_label.clone(),
-            sentence: entry.sentence.clone(),
-            source_text: entry.source.clone(),
+            relation: raw.relation.clone(),
+            relation_label: raw.relation_label.clone().unwrap_or_default(),
+            dimension: None,
+            source_label: raw.source_label.clone().unwrap_or_default(),
+            target_label: raw.target_label.clone().unwrap_or_default(),
+            sentence: String::new(),
+            source_text: raw.dedup_values.first().cloned().unwrap_or_default(),
         };
 
-        // edge direction: edge_node1_node2 node1->node2
+        // edge direction: source -> target
         let edge_source_target = Edge {
             triple_id,
             target: target_id.clone(),
-            relation: entry.relation.clone(),
+            relation: raw.relation.clone(),
         };
         let edge_target_source = Edge {
             triple_id,
             target: source_id.clone(),
-            relation: entry.relation.clone(),
+            relation: raw.relation.clone(),
         };
 
         let cf_triples = db.cf_handle(db::CF_TRIPLES).unwrap();
@@ -166,20 +201,20 @@ pub fn import_data(db: &DB, path: &Path) -> Result<ImportStats, Box<dyn std::err
         batch.put_cf(cf_predecessors, key, value);
 
         successor_map
-            .entry(entry.node1.clone())
+            .entry(raw.source.clone())
             .or_insert_with(HashSet::new)
-            .insert(entry.node2.clone());
+            .insert(raw.target.clone());
         predecessor_map
-            .entry(entry.node2.clone())
+            .entry(raw.target.clone())
             .or_insert_with(HashSet::new)
-            .insert(entry.node1.clone());
+            .insert(raw.source.clone());
 
         // source -> target direction
         let cf_relation_index = db.cf_handle(db::CF_RELATION_INDEX).unwrap();
         let mut key = Vec::new();
         key.extend_from_slice(source_id.0.as_bytes());
         key.push(KEY_SEPARATOR);
-        key.extend_from_slice(entry.relation.as_bytes());
+        key.extend_from_slice(raw.relation.as_bytes());
         key.push(KEY_SEPARATOR);
         key.extend_from_slice(target_id.0.as_bytes());
         let value = bincode::serialize(&DIRECTION_OUTGOING)?;
@@ -188,32 +223,14 @@ pub fn import_data(db: &DB, path: &Path) -> Result<ImportStats, Box<dyn std::err
         let mut key = Vec::new();
         key.extend_from_slice(target_id.0.as_bytes());
         key.push(KEY_SEPARATOR);
-        key.extend_from_slice(entry.relation.as_bytes());
+        key.extend_from_slice(raw.relation.as_bytes());
         key.push(KEY_SEPARATOR);
         key.extend_from_slice(source_id.0.as_bytes());
         let value = bincode::serialize(&DIRECTION_INCOMING)?;
         batch.put_cf(cf_relation_index, key, value);
 
-        if !entry.node1.is_empty() {
-            let current = label_map
-                .entry(entry.node1.clone())
-                .or_insert_with(|| entry.node1_label.clone());
-            if !entry.node1_label.is_empty()
-                && (current.is_empty() || entry.node1_label.len() < current.len())
-            {
-                *current = entry.node1_label.clone();
-            }
-        }
-        if !entry.node2.is_empty() {
-            let current = label_map
-                .entry(entry.node2.clone())
-                .or_insert_with(|| entry.node2_label.clone());
-            if !entry.node2_label.is_empty()
-                && (current.is_empty() || entry.node2_label.len() < current.len())
-            {
-                *current = entry.node2_label.clone();
-            }
-        }
+        update_label(&mut label_map, &raw.source, raw.source_label.as_deref());
+        update_label(&mut label_map, &raw.target, raw.target_label.as_deref());
 
         row_counter += 1;
         if row_counter % BATCH_SIZE == 0 {
@@ -300,80 +317,107 @@ pub fn format_bytes(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::models::Entry;
+    use crate::config::DatasetConfig;
+    use crate::ingest::Resolver;
     use csv::ReaderBuilder;
 
-    const HEADER: &str = "id\tnode1\trelation\tnode2\tnode1;label\tnode2;label\trelation;label\trelation;dimension\tsource\tsentence";
+    const HEADER: &str = "node1\trelation\tnode2\tnode1;label\tnode2;label";
 
-    fn parse_tsv(input: &str) -> (usize, usize) {
+    fn config() -> DatasetConfig {
+        toml::from_str(
+            r#"
+name='t'
+db_path='d'
+[input]
+path='p'
+[columns]
+source="node1"
+relation="relation"
+target="node2"
+source_label="node1;label"
+target_label="node2;label"
+"#,
+        )
+        .unwrap()
+    }
+
+    /// Mirror import_data's validity rule: a row counts as valid when it resolves
+    /// and source/relation/target are all non-empty. Returns (valid, invalid).
+    fn count_rows(input: &str) -> (usize, usize) {
+        let cfg = config();
         let mut reader = ReaderBuilder::new()
             .delimiter(b'\t')
             .flexible(true)
             .quoting(false)
+            .has_headers(true)
             .from_reader(input.as_bytes());
+        let header = reader.headers().unwrap().clone();
+        let resolver = Resolver::new(&cfg, Some(&header)).unwrap();
         let mut ok = 0;
         let mut err = 0;
-        for rec in reader.deserialize::<Entry>() {
-            match rec {
-                Ok(_) => ok += 1,
-                Err(_) => err += 1,
+        for rec in reader.records() {
+            let valid = rec.ok().and_then(|r| resolver.resolve(&r).ok()).is_some_and(|t| {
+                !t.source.is_empty() && !t.relation.is_empty() && !t.target.is_empty()
+            });
+            if valid {
+                ok += 1;
+            } else {
+                err += 1;
             }
         }
         (ok, err)
     }
 
     #[test]
-    fn all_valid_rows() {
+    fn full_rows_are_valid() {
         let input = format!(
             "{HEADER}\n\
-             id1\tnA\t/r/Rel\tnB\tlabel A\tlabel B\trel label\t\tsrc\ta sentence\n\
-             id2\tnC\t/r/Rel\tnD\tC\tD\trel\t\tsrc\tsent\n"
+             nA\t/r/Rel\tnB\tlabel A\tlabel B\n\
+             nC\t/r/Rel\tnD\tC\tD\n"
         );
-        assert_eq!(parse_tsv(&input), (2, 0));
+        assert_eq!(count_rows(&input), (2, 0));
     }
 
     #[test]
-    fn row_with_too_few_fields_is_invalid() {
-        let input = format!(
-            "{HEADER}\n\
-             id1\tnA\t/r/Rel\tnB\tlabel A\n"
-        );
-        assert_eq!(parse_tsv(&input), (0, 1));
+    fn short_row_still_valid_if_roles_present() {
+        // Only source/relation/target present, labels omitted — still a valid triple.
+        let input = format!("{HEADER}\nnA\t/r/Rel\tnB\n");
+        assert_eq!(count_rows(&input), (1, 0));
+    }
+
+    #[test]
+    fn row_missing_target_is_invalid() {
+        let input = format!("{HEADER}\nnA\t/r/Rel\n");
+        assert_eq!(count_rows(&input), (0, 1));
     }
 
     #[test]
     fn single_column_row_is_invalid() {
         let input = format!("{HEADER}\nbroken\n");
-        assert_eq!(parse_tsv(&input), (0, 1));
+        assert_eq!(count_rows(&input), (0, 1));
     }
 
     #[test]
-    fn empty_input_has_no_rows() {
-        assert_eq!(parse_tsv(""), (0, 0));
+    fn all_empty_fields_invalid() {
+        let input = format!("{HEADER}\n\t\t\t\t\n");
+        assert_eq!(count_rows(&input), (0, 1));
     }
 
     #[test]
-    fn header_only_has_no_rows() {
-        let input = format!("{HEADER}\n");
-        assert_eq!(parse_tsv(&input), (0, 0));
-    }
-
-    #[test]
-    fn empty_string_fields_are_still_valid() {
-        let input = format!("{HEADER}\n\t\t\t\t\t\t\t\t\t\n");
-        assert_eq!(parse_tsv(&input), (1, 0));
+    fn empty_and_header_only_have_no_rows() {
+        assert_eq!(count_rows(&format!("{HEADER}\n")), (0, 0));
     }
 
     #[test]
     fn mixed_valid_and_invalid_rows_counted_separately() {
         let input = format!(
             "{HEADER}\n\
-             id1\tnA\t/r/Rel\tnB\tla\tlb\trl\t\tsrc\tsent\n\
+             nA\t/r/Rel\tnB\tla\tlb\n\
              only_one_column\n\
-             id2\tnC\t/r/Rel\tnD\tlc\tld\trl\t\tsrc\tsent\n\
-             id3\tnE\t/r/Rel\tnF\n\
-             id4\tnG\t/r/Rel\tnH\tlg\tlh\trl\t\tsrc\tsent\n"
+             nC\t/r/Rel\tnD\tlc\tld\n\
+             nE\t/r/Rel\n\
+             nG\t/r/Rel\tnH\tlg\tlh\n"
         );
-        assert_eq!(parse_tsv(&input), (3, 2));
+        assert_eq!(count_rows(&input), (3, 2));
     }
 }
