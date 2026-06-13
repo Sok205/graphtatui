@@ -156,14 +156,6 @@ impl App {
                 query: Query::Related,
             },
             QueryItem {
-                label: "synonyms".into(),
-                query: Query::DistantSynonyms,
-            },
-            QueryItem {
-                label: "antonyms".into(),
-                query: Query::DistantAntonyms,
-            },
-            QueryItem {
                 label: "debug-nodes".into(),
                 query: Query::DebugNodes,
             },

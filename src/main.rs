@@ -1,3 +1,4 @@
+mod cli;
 mod config;
 mod db;
 mod import;
@@ -6,34 +7,43 @@ mod models;
 mod queries;
 mod tui;
 
-use db::{CF_NAMES, GraphRepository, ROCKS_DB_PATH, connect_to_db};
+use clap::Parser;
+use cli::{Cli, Command};
+use config::DatasetConfig;
+use db::{CF_NAMES, GraphRepository, connect_read_optimized, connect_to_db};
 use queries::Query;
-use std::env;
 use std::path::Path;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = env::args().collect();
+    let cli = Cli::parse();
+    let cfg = DatasetConfig::load(Path::new(&cli.config))?;
 
-    // Dispatch: cargo run -- query <name> <arg>
-    if args.len() >= 3 && args[1] == "query" {
-        let query = Query::try_from(args[2].as_str())
-            .map_err(|e| format!("{}\nUsage: cargo run -- query <query> <arg>", e))?;
-        return run_query(query, &args[3..]);
+    match cli.command {
+        Command::Import => run_import(&cfg),
+        Command::Query {
+            name,
+            args,
+            relation,
+        } => {
+            let query = Query::try_from(name.as_str())
+                .map_err(|e| format!("{e}\nUsage: graphtatui query <query> <args...>"))?;
+            run_query(&cfg, query, &args, relation.as_deref())
+        }
+        Command::Traverse {
+            node,
+            relation,
+            distance,
+        } => run_traverse(&cfg, &node, &relation, distance),
+        Command::Tui => tui::run(&cfg),
     }
+}
 
-    // Dispatch: cargo run -- tui
-    if args.len() >= 2 && args[1] == "tui" {
-        return tui::run();
-    }
-
-    // Default: import pipeline
-    let cfg = config::DatasetConfig::load(Path::new("./dataset.toml"))?;
+fn run_import(cfg: &DatasetConfig) -> Result<(), Box<dyn std::error::Error>> {
     println!("Connecting to database at: {}", cfg.db_path);
-
     let database = connect_to_db(&cfg.db_path)?;
     println!("Database connection successful!");
 
-    let mut stats = import::import_data(&database, &cfg)?;
+    let mut stats = import::import_data(&database, cfg)?;
 
     println!("\n=== Post-import compaction ===");
     import::compact_all_cfs(&database, &mut stats);
@@ -64,27 +74,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok()
             .flatten()
             .unwrap_or_else(|| "0".into());
-        println!(
-            "{:<16} keys≈{:<12} sst={:<12} memtable={}",
-            name, keys, size, mem
-        );
+        println!("{:<16} keys≈{:<12} sst={:<12} memtable={}", name, keys, size, mem);
     }
 
     if let Ok(Some(s)) = database.property_value("rocksdb.dbstats") {
         println!("\n=== RocksDB DB Stats ===\n{}", s);
     }
 
-    let _repo = GraphRepository::new(database);
     Ok(())
 }
 
-fn run_query(query: Query, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    println!("Connecting to database at: {}", ROCKS_DB_PATH);
+fn run_traverse(
+    cfg: &DatasetConfig,
+    node: &str,
+    relation: &str,
+    distance: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let repo = GraphRepository::new(connect_read_optimized(&cfg.db_path)?);
+    let node = queries::resolve_node_id(node);
+    let start = std::time::Instant::now();
+    println!("\n=== Query: traverse({node}, {relation}, {distance}) ===");
+    let nodes = queries::traverse(&repo, &node, relation, distance)?;
+    println!("Found {} node(s) at distance {}:", nodes.len(), distance);
+    print_label_node_columns(&repo, &nodes);
+    println!("Query executed in {:.4}s", start.elapsed().as_secs_f64());
+    Ok(())
+}
 
-    let database = connect_to_db(ROCKS_DB_PATH)?;
-    println!("Database connection successful!");
-
-    let repo = GraphRepository::new(database);
+fn run_query(
+    cfg: &DatasetConfig,
+    query: Query,
+    args: &[String],
+    relation: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let repo = GraphRepository::new(connect_read_optimized(&cfg.db_path)?);
 
     let resolve = |s: &str| {
         let r = queries::resolve_node_id(s);
@@ -95,8 +118,17 @@ fn run_query(query: Query, args: &[String]) -> Result<(), Box<dyn std::error::Er
     };
 
     let node_arg = || -> Result<String, Box<dyn std::error::Error>> {
-        let raw = args.get(0).ok_or("missing node argument")?;
+        let raw = args.first().ok_or("missing node argument")?;
         Ok(resolve(raw))
+    };
+
+    // Keep only edges matching the optional relation filter.
+    let filter = |edges: Vec<models::Edge>| -> Vec<String> {
+        edges
+            .into_iter()
+            .filter(|e| relation.is_none_or(|r| e.relation == r))
+            .map(|e| e.target.0)
+            .collect()
     };
 
     let start = std::time::Instant::now();
@@ -104,76 +136,80 @@ fn run_query(query: Query, args: &[String]) -> Result<(), Box<dyn std::error::Er
     match query {
         Query::Successors => {
             let arg = node_arg()?;
-            println!("\n=== Query: find_successors({}) ===", arg);
-            let successors = queries::find_successors(&repo, &arg)?;
-            println!("Found {} successor(s):", successors.len());
-            let ids: Vec<String> = successors.iter().map(|e| e.target.0.clone()).collect();
+            println!("\n=== Query: find_successors({arg}) ===");
+            let ids = filter(queries::find_successors(&repo, &arg)?);
+            println!("Found {} successor(s):", ids.len());
             print_label_node_columns(&repo, &ids);
         }
         Query::CountSuccessors => {
             let arg = node_arg()?;
-            println!("\n=== Query: count_successors({}) ===", arg);
-            let count = queries::count_successors(&repo, &arg)?;
-            println!("Successor count: {}", count);
+            println!("\n=== Query: count_successors({arg}) ===");
+            if relation.is_some() {
+                let ids = filter(queries::find_successors(&repo, &arg)?);
+                println!("Successor count: {}", ids.len());
+            } else {
+                println!("Successor count: {}", queries::count_successors(&repo, &arg)?);
+            }
         }
         Query::Predecessors => {
             let arg = node_arg()?;
-            println!("\n=== Query: find_predecessors({}) ===", arg);
-            let predecessors = queries::find_predecessors(&repo, &arg)?;
-            println!("Found {} predecessor(s):", predecessors.len());
-            let ids: Vec<String> = predecessors.iter().map(|e| e.target.0.clone()).collect();
+            println!("\n=== Query: find_predecessors({arg}) ===");
+            let ids = filter(queries::find_predecessors(&repo, &arg)?);
+            println!("Found {} predecessor(s):", ids.len());
             print_label_node_columns(&repo, &ids);
         }
         Query::CountPredecessors => {
             let arg = node_arg()?;
-            println!("\n=== Query: count_predecessors({}) ===", arg);
-            let count = queries::count_predecessors(&repo, &arg)?;
-            println!("Predecessor count: {}", count);
+            println!("\n=== Query: count_predecessors({arg}) ===");
+            if relation.is_some() {
+                let ids = filter(queries::find_predecessors(&repo, &arg)?);
+                println!("Predecessor count: {}", ids.len());
+            } else {
+                println!("Predecessor count: {}", queries::count_predecessors(&repo, &arg)?);
+            }
         }
         Query::Neighbors => {
             let arg = node_arg()?;
-            println!("\n=== Query: find_neighbors({}) ===", arg);
-            let neighbors = queries::find_neighbors(&repo, &arg)?;
-            println!("Found {} neighbor(s):", neighbors.len());
-            let ids: Vec<String> = neighbors.iter().map(|e| e.target.0.clone()).collect();
+            println!("\n=== Query: find_neighbors({arg}) ===");
+            let ids = filter(queries::find_neighbors(&repo, &arg)?);
+            println!("Found {} neighbor(s):", ids.len());
             print_label_node_columns(&repo, &ids);
         }
         Query::CountNeighbors => {
             let arg = node_arg()?;
-            println!("\n=== Query: count_neighbors({}) ===", arg);
-            let count = queries::count_neighbors(&repo, &arg)?;
-            println!("Neighbor count: {}", count);
+            println!("\n=== Query: count_neighbors({arg}) ===");
+            if relation.is_some() {
+                let ids = filter(queries::find_neighbors(&repo, &arg)?);
+                println!("Neighbor count: {}", ids.len());
+            } else {
+                println!("Neighbor count: {}", queries::count_neighbors(&repo, &arg)?);
+            }
         }
         Query::Grandchildren => {
             let arg = node_arg()?;
-            println!("\n=== Query: grandchildren({}) ===", arg);
-            let grandchildren = queries::find_grandchildren(&repo, &arg)?;
-            println!("Found {} grandchild(ren):", grandchildren.len());
-            let ids: Vec<String> = grandchildren.iter().map(|e| e.target.0.clone()).collect();
+            println!("\n=== Query: grandchildren({arg}) ===");
+            let ids = filter(queries::find_grandchildren(&repo, &arg)?);
+            println!("Found {} grandchild(ren):", ids.len());
             print_label_node_columns(&repo, &ids);
         }
         Query::Grandparents => {
             let arg = node_arg()?;
-            println!("\n=== Query: grandparents({}) ===", arg);
-            let grandparents = queries::find_grandparents(&repo, &arg)?;
-            println!("Found {} grandparent(s):", grandparents.len());
-            let ids: Vec<String> = grandparents.iter().map(|e| e.target.0.clone()).collect();
+            println!("\n=== Query: grandparents({arg}) ===");
+            let ids = filter(queries::find_grandparents(&repo, &arg)?);
+            println!("Found {} grandparent(s):", ids.len());
             print_label_node_columns(&repo, &ids);
         }
         Query::CountNodes => {
             println!("\n=== Query: count_nodes() ===");
-            let count = queries::count_nodes(&repo)?;
-            println!("Nodes count: {}", count);
+            println!("Nodes count: {}", queries::count_nodes(&repo)?);
         }
         Query::CountNoSuccessors => {
             println!("\n=== Query: count_no_successors() ===");
-            let count = queries::count_no_successors(&repo)?;
-            println!("Nodes with no successors count: {}", count);
+            println!("Nodes with no successors count: {}", queries::count_no_successors(&repo)?);
         }
         Query::CountNoPredecessors => {
             println!("\n=== Query: count_no_predecessors() ===");
-            let count = queries::count_no_predecessors(&repo)?;
-            println!("Nodes with no predecessors count: {}", count);
+            println!("Nodes with no predecessors count: {}", queries::count_no_predecessors(&repo)?);
         }
         Query::MostNeighbors => {
             println!("\n=== Query: most_neighbors() ===");
@@ -183,84 +219,48 @@ fn run_query(query: Query, args: &[String]) -> Result<(), Box<dyn std::error::Er
         }
         Query::CountSingleNeighbor => {
             println!("\n=== Query: count_single_neighbor() ===");
-            let count = queries::count_single_neighbor(&repo)?;
-            println!("Nodes with a single neighbor count: {}", count);
+            println!("Nodes with a single neighbor count: {}", queries::count_single_neighbor(&repo)?);
         }
         Query::Rename => {
-            let old_raw = args.get(0).ok_or("missing old_node_id")?;
+            let old_raw = args.first().ok_or("missing old_node_id")?;
             let new_raw = args.get(1).ok_or("missing new_node_id")?;
             let new_label = args.get(2).ok_or("missing new_node_label")?;
             let old_id = resolve(old_raw);
             let new_id = resolve(new_raw);
-            println!(
-                "\n=== Query: rename({} -> {}, label: {}) ===",
-                old_id, new_id, new_label
-            );
+            println!("\n=== Query: rename({old_id} -> {new_id}, label: {new_label}) ===");
             queries::rename(&repo, &old_id, &new_id, new_label)?;
             println!("Rename successful");
         }
         Query::FindSimilar => {
             let arg = node_arg()?;
-            println!("\n=== Query: find_similar() ===");
+            println!("\n=== Query: find_similar({arg}) ===");
             let nodes = queries::find_similar(&repo, &arg)?;
-            println!("Found {} similar nodes: ", nodes.len());
+            println!("Found {} similar node(s):", nodes.len());
             print_label_node_columns(&repo, &nodes);
         }
         Query::Related => {
-            let arg1 = args.get(0).ok_or("missing arg1")?;
+            let arg1 = args.first().ok_or("missing arg1")?;
             let arg2 = args.get(1).ok_or("missing arg2")?;
-            println!("\n=== Query: check_relation() ===");
-            let path = match queries::check_relation(&repo, &arg1, &arg2)? {
+            println!("\n=== Query: check_relation({arg1}, {arg2}) ===");
+            match queries::check_relation(&repo, arg1, arg2)? {
                 Some(path) => {
-                    println!("Path length: {}", path.len()-1);
+                    println!("Path length: {}", path.len() - 1);
                     print_label_node_columns(&repo, &path);
-                },
+                }
                 None => println!("No path found"),
-            };
-        }
-        Query::DistantSynonyms => {
-            let arg = node_arg()?;
-            let distance: u64 = args
-                .get(1)
-                .ok_or("missing distance")?
-                .parse()
-                .map_err(|_| "distance must be a non-negative integer")?;
-            println!(
-                "\n=== Query: find_distant_synonyms({}, {}) ===",
-                arg, distance
-            );
-            let synonyms = queries::find_distant_synonyms(&repo, &arg, distance)?;
-            println!("Found {} distant synonym(s):", synonyms.len());
-            print_label_node_columns(&repo, &synonyms);
-        }
-        Query::DistantAntonyms => {
-            let arg = node_arg()?;
-            let distance: u64 = args
-                .get(1)
-                .ok_or("missing distance")?
-                .parse()
-                .map_err(|_| "distance must be a non-negative integer")?;
-            println!(
-                "\n=== Query: find_distant_antonyms({}, {}) ===",
-                arg, distance
-            );
-            let antonyms = queries::find_distant_antonyms(&repo, &arg, distance)?;
-            println!("Found {} distant antonym(s):", antonyms.len());
-            print_label_node_columns(&repo, &antonyms);
+            }
         }
         Query::DebugNodes => {
-            let limit: usize = args.get(0).and_then(|s| s.parse().ok()).unwrap_or(10);
+            let limit: usize = args.first().and_then(|s| s.parse().ok()).unwrap_or(10);
             queries::debug_list_nodes(&repo, limit)?;
         }
         Query::DebugKeys => {
-            let limit: usize = args.get(0).and_then(|s| s.parse().ok()).unwrap_or(10);
+            let limit: usize = args.first().and_then(|s| s.parse().ok()).unwrap_or(10);
             queries::debug_successors_keys(&repo, limit)?;
         }
     }
 
-    let elapsed = start.elapsed();
-    println!("Query executed in {:.4}s", elapsed.as_secs_f64());
-
+    println!("Query executed in {:.4}s", start.elapsed().as_secs_f64());
     Ok(())
 }
 

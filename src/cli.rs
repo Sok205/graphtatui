@@ -1,52 +1,40 @@
-use clap::{Parser, Subcommand, ValueEnum};
-
-use crate::queries::Query;
+use clap::{Parser, Subcommand};
 
 #[derive(Parser, Debug)]
-#[command(
-    name = "Database2",
-    about = "Graph DB over RocksDB — CLI, TUI, and interactive shell"
-)]
+#[command(name = "graphtatui", version, about = "Terminal-native graph explorer for arbitrary triple datasets")]
 pub struct Cli {
+    /// Path to the dataset config (TOML).
+    #[arg(long, default_value = "./dataset.toml", global = true)]
+    pub config: String,
+
     #[command(subcommand)]
     pub command: Command,
 }
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    Query {
-        #[arg(value_enum)]
-        kind: QueryKind,
-        arg: String,
-    },
-    Tui,
+    /// Import the dataset described by --config into RocksDB.
     Import,
-    Shell,
-}
 
-#[derive(ValueEnum, Clone, Copy, Debug)]
-pub enum QueryKind {
-    Successors,
-    CountSuccessors,
-    Predecessors,
-    CountPredecessors,
-    Neighbors,
-    CountNeighbors,
-    DebugNodes,
-    DebugKeys,
-}
+    /// Run a single query.
+    Query {
+        /// Query name or numeric alias (e.g. successors, neighbors, 5).
+        name: String,
+        /// Positional arguments for the query (node ids, etc.).
+        #[arg(num_args = 0..)]
+        args: Vec<String>,
+        /// Restrict adjacency queries to a single relation.
+        #[arg(long)]
+        relation: Option<String>,
+    },
 
-impl From<QueryKind> for Query {
-    fn from(k: QueryKind) -> Self {
-        match k {
-            QueryKind::Successors => Query::Successors,
-            QueryKind::CountSuccessors => Query::CountSuccessors,
-            QueryKind::Predecessors => Query::Predecessors,
-            QueryKind::CountPredecessors => Query::CountPredecessors,
-            QueryKind::Neighbors => Query::Neighbors,
-            QueryKind::CountNeighbors => Query::CountNeighbors,
-            QueryKind::DebugNodes => Query::DebugNodes,
-            QueryKind::DebugKeys => Query::DebugKeys,
-        }
-    }
+    /// Breadth-first traversal along one relation to an exact distance.
+    Traverse {
+        node: String,
+        relation: String,
+        distance: u64,
+    },
+
+    /// Launch the interactive terminal explorer.
+    Tui,
 }

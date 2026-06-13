@@ -11,13 +11,7 @@ use crate::models::{
     DIRECTION_INCOMING, DIRECTION_OUTGOING, Edge, KEY_SEPARATOR, NodeDegree, NodeId, Triple,
     TripleId,
 };
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
-
-const SYN_RELATION: &[u8] = b"/r/Synonym";
-const ANT_RELATION: &[u8] = b"/r/Antonym";
-const PARITY_SYNONYM: u8 = 0;
-const PARITY_ANTONYM: u8 = 1;
 
 /// Strongly-typed query names.
 ///
@@ -44,8 +38,6 @@ pub enum Query {
     Rename,
     FindSimilar,
     Related,
-    DistantSynonyms,
-    DistantAntonyms,
     DebugNodes,
     DebugKeys,
 }
@@ -94,8 +86,6 @@ impl std::convert::TryFrom<&str> for Query {
             "14" | "rename" => Ok(Query::Rename),
             "15" | "similar" => Ok(Query::FindSimilar),
             "16" | "related" => Ok(Query::Related),
-            "17" | "distant-synonyms" => Ok(Query::DistantSynonyms),
-            "18" | "distant-antonyms" => Ok(Query::DistantAntonyms),
             "debug-nodes" => Ok(Query::DebugNodes),
             "debug-keys" => Ok(Query::DebugKeys),
             other => Err(format!(
@@ -716,22 +706,14 @@ pub fn check_relation(
     Ok(None)
 }
 
-fn parse_syn_ant_edge(suffix: &[u8]) -> Option<(u8, String)> {
-    let sep = suffix.iter().position(|&b| b == KEY_SEPARATOR)?;
-    let relation = &suffix[..sep];
-    let flip = match relation {
-        SYN_RELATION => PARITY_SYNONYM,
-        ANT_RELATION => PARITY_ANTONYM,
-        _ => return None,
-    };
-    let other = std::str::from_utf8(&suffix[sep + 1..]).ok()?.to_string();
-    Some((flip, other))
-}
-
-fn syn_ant_neighbors(
+/// Undirected neighbours of `node_id` reachable via exactly `relation`, read
+/// from the `relation_index` CF as a `node\0relation\0` prefix scan. No new
+/// index and no full-edge scan — just a tighter prefix than the unfiltered case.
+pub fn neighbors_by_relation(
     repo: &GraphRepository,
     node_id: &str,
-) -> Result<Vec<(u8, String)>, Box<dyn std::error::Error>> {
+    relation: &str,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_RELATION_INDEX)
@@ -739,73 +721,54 @@ fn syn_ant_neighbors(
 
     let mut prefix = node_id.as_bytes().to_vec();
     prefix.push(KEY_SEPARATOR);
+    prefix.extend_from_slice(relation.as_bytes());
+    prefix.push(KEY_SEPARATOR);
 
     let iter = repo.db_handle().iterator_cf(
         cf,
         rocksdb::IteratorMode::From(&prefix, rocksdb::Direction::Forward),
     );
 
-    let mut edges = Vec::new();
+    let mut out = Vec::new();
     for item in iter {
         let (key, _) = item?;
         if !key.starts_with(&prefix) {
             break;
         }
-        if let Some(edge) = parse_syn_ant_edge(&key[prefix.len()..]) {
-            edges.push(edge);
-        }
+        out.push(String::from_utf8_lossy(&key[prefix.len()..]).to_string());
     }
-    Ok(edges)
+    Ok(out)
 }
 
-fn find_distant_by_parity(
+/// Breadth-first traversal following only `relation` edges, returning the nodes
+/// reachable at exactly `distance` hops (the generic replacement for the old
+/// synonym/antonym distance queries). The start node is excluded from results.
+pub fn traverse(
     repo: &GraphRepository,
     node_id: &str,
+    relation: &str,
     distance: u64,
-    want_parity: u8,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let mut seen: HashMap<(String, u8), u64> = HashMap::new();
-    let mut queue: VecDeque<(String, u8, u64)> = VecDeque::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut frontier: Vec<String> = vec![node_id.to_string()];
+    seen.insert(node_id.to_string());
 
-    seen.insert((node_id.to_string(), PARITY_SYNONYM), 0);
-    queue.push_back((node_id.to_string(), PARITY_SYNONYM, 0));
-
-    while let Some((current, parity, depth)) = queue.pop_front() {
-        if depth == distance {
-            continue;
-        }
-        for (flip, other) in syn_ant_neighbors(repo, &current)? {
-            let next = (other, parity ^ flip);
-            if let Entry::Vacant(slot) = seen.entry(next.clone()) {
-                slot.insert(depth + 1);
-                queue.push_back((next.0, next.1, depth + 1));
+    for _ in 0..distance {
+        let mut next = Vec::new();
+        for n in &frontier {
+            for nb in neighbors_by_relation(repo, n, relation)? {
+                if seen.insert(nb.clone()) {
+                    next.push(nb);
+                }
             }
         }
-    }
-
-    let mut results = Vec::new();
-    for ((node, parity), depth) in seen {
-        if parity == want_parity && depth == distance && node != node_id {
-            results.push(node);
+        frontier = next;
+        if frontier.is_empty() {
+            break;
         }
     }
-    Ok(results)
-}
 
-pub fn find_distant_synonyms(
-    repo: &GraphRepository,
-    node_id: &str,
-    distance: u64,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    find_distant_by_parity(repo, node_id, distance, 0)
-}
-
-pub fn find_distant_antonyms(
-    repo: &GraphRepository,
-    node_id: &str,
-    distance: u64,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    find_distant_by_parity(repo, node_id, distance, 1)
+    Ok(frontier.into_iter().filter(|n| n != node_id).collect())
 }
 
 pub fn debug_list_nodes(
@@ -951,12 +914,65 @@ fn find_adjacent_limited(
 mod tests {
     use super::*;
     use crate::db::connect_to_db;
+    use crate::models::{DIRECTION_INCOMING, DIRECTION_OUTGOING};
 
     fn succ_key(src: &str, tid: u64) -> Vec<u8> {
         let mut k = src.as_bytes().to_vec();
         k.push(KEY_SEPARATOR);
         k.extend_from_slice(&bincode::serialize(&TripleId(tid)).unwrap());
         k
+    }
+
+    fn rel_key(node: &str, relation: &str, other: &str) -> Vec<u8> {
+        let mut k = node.as_bytes().to_vec();
+        k.push(KEY_SEPARATOR);
+        k.extend_from_slice(relation.as_bytes());
+        k.push(KEY_SEPARATOR);
+        k.extend_from_slice(other.as_bytes());
+        k
+    }
+
+    /// Seed relation_index with a small typed graph:
+    /// a -IsA-> b ; a -PartOf-> c ; b -IsA-> d  (both directions stored).
+    fn rel_fixture(tag: &str) -> GraphRepository {
+        let path = std::env::temp_dir().join(format!("gt-rel-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let db = connect_to_db(path.to_str().unwrap()).unwrap();
+        {
+            let ri = db.cf_handle(CF_RELATION_INDEX).unwrap();
+            for (s, r, t) in [
+                ("a", "/r/IsA", "b"),
+                ("a", "/r/PartOf", "c"),
+                ("b", "/r/IsA", "d"),
+            ] {
+                db.put_cf(ri, rel_key(s, r, t), bincode::serialize(&DIRECTION_OUTGOING).unwrap())
+                    .unwrap();
+                db.put_cf(ri, rel_key(t, r, s), bincode::serialize(&DIRECTION_INCOMING).unwrap())
+                    .unwrap();
+            }
+        }
+        GraphRepository::new(db)
+    }
+
+    #[test]
+    fn neighbors_by_relation_filters_to_one_relation() {
+        let repo = rel_fixture("nbr");
+        let isa = neighbors_by_relation(&repo, "a", "/r/IsA").unwrap();
+        assert_eq!(isa, vec!["b".to_string()]);
+        let partof = neighbors_by_relation(&repo, "a", "/r/PartOf").unwrap();
+        assert_eq!(partof, vec!["c".to_string()]);
+        assert!(neighbors_by_relation(&repo, "a", "/r/Missing").unwrap().is_empty());
+    }
+
+    #[test]
+    fn traverse_follows_single_relation_to_distance() {
+        let repo = rel_fixture("trav");
+        let d1 = traverse(&repo, "a", "/r/IsA", 1).unwrap();
+        assert_eq!(d1, vec!["b".to_string()]);
+        let d2 = traverse(&repo, "a", "/r/IsA", 2).unwrap();
+        assert_eq!(d2, vec!["d".to_string()]);
+        // PartOf has no distance-2 chain from a.
+        assert!(traverse(&repo, "a", "/r/PartOf", 2).unwrap().is_empty());
     }
 
     /// Build a throwaway RocksDB in the temp dir, seeded so node "a" has five
