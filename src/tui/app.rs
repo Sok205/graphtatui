@@ -93,7 +93,7 @@ impl fmt::Display for QueryItem {
 }
 
 impl App {
-    pub fn new(repo: GraphRepository) -> Self {
+    pub fn new(repo: GraphRepository, cfg: &crate::config::DatasetConfig) -> Self {
         let query_items = vec![
             QueryItem {
                 label: "successors".into(),
@@ -178,7 +178,7 @@ impl App {
             result: None,
             status_msg: String::from("Ready"),
             screen: Screen::default(),
-            explorer: Explorer::new(),
+            explorer: Explorer::with_config(cfg),
             repo,
             last_canvas_viewport: Cell::new(None),
             needs_redraw: true,

@@ -340,16 +340,22 @@ fn render_explorer(frame: &mut Frame, app: &App) {
                 if !in_view(a) && !in_view(b) {
                     return None; // both endpoints off-screen
                 }
-                Some((a.0, a.1, b.0, b.1, relation_color(&e.relation)))
+                Some((a.0, a.1, b.0, b.1, app.explorer.palette().color(&e.relation)))
             })
             .collect();
 
-        // Detail mode draws individual node points; density mode bins them into
-        // a heatmap drawn as a handful of batched point layers.
-        let node_pts: Vec<(f64, f64)> = if density_mode {
+        // Detail mode draws individual node points colored by degree (hubs stand
+        // out); density mode bins them into a heatmap drawn as batched layers.
+        let node_pts: Vec<(f64, f64, Color)> = if density_mode {
             Vec::new()
         } else {
-            ws.nodes().iter().filter_map(|n| pt(&n.id)).collect()
+            ws.nodes()
+                .iter()
+                .filter_map(|n| {
+                    let (x, y) = pt(&n.id)?;
+                    Some((x, y, app.explorer.node_color(&app.repo, &n.id)))
+                })
+                .collect()
         };
         let density_buckets: Vec<Vec<(f64, f64)>> = if density_mode {
             let gw = (canvas_inner.width as usize).saturating_mul(2).max(1);
@@ -427,13 +433,15 @@ fn render_explorer(frame: &mut Frame, app: &App) {
                         }
                     }
                 } else {
-                    ctx.draw(&Points {
-                        coords: node_pts.as_slice(),
-                        color: Color::Gray,
-                    });
+                    for &(x, y, color) in &node_pts {
+                        ctx.draw(&Points {
+                            coords: &[(x, y)],
+                            color,
+                        });
+                    }
                     // Zoom-scaled node circles, culled to the visible window.
                     if draw_node_circles {
-                        for &(x, y) in &node_pts {
+                        for &(x, y, color) in &node_pts {
                             if x >= min_x - node_r
                                 && x <= max_x + node_r
                                 && y >= min_y - node_r
@@ -443,7 +451,7 @@ fn render_explorer(frame: &mut Frame, app: &App) {
                                     x,
                                     y,
                                     radius: node_r,
-                                    color: Color::Gray,
+                                    color,
                                 });
                             }
                         }
@@ -489,7 +497,7 @@ fn render_explorer(frame: &mut Frame, app: &App) {
                 .take(shown)
                 .map(|r| {
                     Line::from(vec![
-                        Span::styled("██ ", Style::new().fg(relation_color(r))),
+                        Span::styled("██ ", Style::new().fg(app.explorer.palette().color(r))),
                         Span::raw(short_relation(r).to_string()),
                     ])
                 })
@@ -591,25 +599,10 @@ fn density_color(level: usize, levels: usize) -> Color {
     ramp[idx.min(ramp.len() - 1)]
 }
 
-/// Stable colour per relation type so edges of the same kind share a colour.
-fn relation_color(relation: &str) -> Color {
-    let palette = [
-        Color::Blue,
-        Color::Green,
-        Color::Yellow,
-        Color::Magenta,
-        Color::Cyan,
-        Color::Red,
-        Color::LightBlue,
-        Color::LightGreen,
-    ];
-    let sum: usize = relation.bytes().map(|b| b as usize).sum();
-    palette[sum % palette.len()]
-}
-
 #[cfg(test)]
 mod repro {
     use super::*;
+    use crate::config::DatasetConfig;
     use crate::db::{ROCKS_DB_PATH, connect_read_optimized};
     use crate::tui::app::{App, Screen};
     use crate::tui::explorer::Dir;
@@ -620,7 +613,11 @@ mod repro {
     #[ignore = "real DB repro"]
     fn repro_first_click() {
         let db = connect_read_optimized(ROCKS_DB_PATH).unwrap();
-        let mut app = App::new(crate::db::GraphRepository::new(db));
+        let cfg: DatasetConfig = toml::from_str(
+            "name='x'\ndb_path='d'\n[input]\npath='p'\n[columns]\nsource=0\nrelation=1\ntarget=2\n",
+        )
+        .unwrap();
+        let mut app = App::new(crate::db::GraphRepository::new(db), &cfg);
         app.screen = Screen::Explorer;
         app.explorer.seed(&app.repo, "/c/en/dog");
         eprintln!("seeded: {} nodes", app.explorer.ws.node_count());

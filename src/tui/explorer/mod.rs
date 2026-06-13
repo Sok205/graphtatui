@@ -2,12 +2,14 @@
 
 pub mod density;
 pub mod layout;
+pub mod palette;
 
 use std::collections::{HashMap, HashSet};
 
 use crate::db::GraphRepository;
 use crate::models::{Edge, NodeId, TripleId};
 use crate::queries;
+use palette::RelationPalette;
 
 pub struct NodeView {
     pub id: NodeId,
@@ -206,6 +208,7 @@ pub struct Explorer {
     params: layout::LayoutParams,
     zoom: f32,
     pan: layout::Vec2,
+    palette: RelationPalette,
 }
 
 const LAYOUT_RESTART_TEMP: f32 = 6.0;
@@ -219,6 +222,17 @@ const MAX_ZOOM: f32 = 8.0;
 
 impl Explorer {
     pub fn new() -> Self {
+        Self::with_palette(RelationPalette::default())
+    }
+
+    /// Build an explorer whose relation coloring is seeded from the dataset
+    /// config's `[viz.relation_colors]` overrides.
+    pub fn with_config(cfg: &crate::config::DatasetConfig) -> Self {
+        let overrides = palette::overrides_from_config(&cfg.viz.relation_colors);
+        Self::with_palette(RelationPalette::with_overrides(overrides))
+    }
+
+    fn with_palette(palette: RelationPalette) -> Self {
         Self {
             ws: WorkingSet::new(),
             status: "Press / to search for a node, then e/i/b to expand".to_string(),
@@ -228,6 +242,24 @@ impl Explorer {
             params: layout::LayoutParams::default(),
             zoom: 1.0,
             pan: layout::Vec2::new(0.0, 0.0),
+            palette,
+        }
+    }
+
+    /// The relation palette (config overrides + deterministic auto-coloring).
+    pub fn palette(&self) -> &RelationPalette {
+        &self.palette
+    }
+
+    /// Degree-bucketed color for a node, used to make hubs stand out. Falls back
+    /// to a neutral color when the node has no stored degree.
+    pub fn node_color(&self, repo: &GraphRepository, id: &NodeId) -> ratatui::style::Color {
+        use ratatui::style::Color;
+        match queries::get_degree(repo, &id.0).map(|d| d.unique_neighbor_count) {
+            Some(n) if n >= 50 => Color::LightRed,
+            Some(n) if n >= 10 => Color::LightYellow,
+            Some(n) if n >= 2 => Color::White,
+            _ => Color::Gray,
         }
     }
 

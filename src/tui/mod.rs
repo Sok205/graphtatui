@@ -14,7 +14,7 @@ use crate::db::{GraphRepository, connect_read_optimized};
 
 pub fn run(cfg: &DatasetConfig) -> Result<(), Box<dyn std::error::Error>> {
     let db = connect_read_optimized(&cfg.db_path)?;
-    let app = App::new(GraphRepository::new(db));
+    let app = App::new(GraphRepository::new(db), cfg);
     let terminal = ratatui::init();
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)?;
     let result = run_inner(terminal, app);
