@@ -1,0 +1,1012 @@
+//! Query functions for the graph database.
+//!
+//! Each query takes a reference to `GraphRepository` and operates on the
+//! RocksDB column families defined in `crate::db`.
+
+use crate::db;
+use crate::db::{
+    CF_DEGREES, CF_NODES, CF_PREDECESSORS, CF_RELATION_INDEX, CF_SUCCESSORS, GraphRepository,
+};
+use crate::models::{
+    DIRECTION_INCOMING, DIRECTION_OUTGOING, Edge, KEY_SEPARATOR, NodeDegree, NodeId, Triple,
+    TripleId,
+};
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet, VecDeque};
+
+const SYN_RELATION: &[u8] = b"/r/Synonym";
+const ANT_RELATION: &[u8] = b"/r/Antonym";
+const PARITY_SYNONYM: u8 = 0;
+const PARITY_ANTONYM: u8 = 1;
+
+/// Strongly-typed query names.
+///
+/// Adding a new query requires:
+/// 1. A new variant here
+/// 2. A `"slug"` arm in `TryFrom<&str>`
+/// 3. The variant in the `Debug`/`Display` impl (or derive Display)
+/// 4. A dispatch arm in `main.rs` `run_query()`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Query {
+    Successors,
+    CountSuccessors,
+    Predecessors,
+    CountPredecessors,
+    Neighbors,
+    CountNeighbors,
+    Grandchildren,
+    Grandparents,
+    CountNodes,
+    CountNoSuccessors,
+    CountNoPredecessors,
+    MostNeighbors,
+    CountSingleNeighbor,
+    Rename,
+    FindSimilar,
+    Related,
+    DistantSynonyms,
+    DistantAntonyms,
+    DebugNodes,
+    DebugKeys,
+}
+
+pub fn resolve_node_id(input: &str) -> String {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    if trimmed.starts_with('/') {
+        return trimmed.to_string();
+    }
+    // Bare Wikidata-style ID (P123 / Q42).
+    let bytes = trimmed.as_bytes();
+    if matches!(bytes[0], b'P' | b'Q')
+        && bytes.len() > 1
+        && bytes[1..].iter().all(|b| b.is_ascii_digit())
+    {
+        return trimmed.to_string();
+    }
+    // Identifiers
+    if trimmed.contains(":") {
+        return trimmed.to_string();
+    }
+    trimmed.to_string()
+}
+
+impl std::convert::TryFrom<&str> for Query {
+    type Error = String;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        match value {
+            "1" | "successors" => Ok(Query::Successors),
+            "2" | "count-successors" => Ok(Query::CountSuccessors),
+            "3" | "predecessors" => Ok(Query::Predecessors),
+            "4" | "count-predecessors" => Ok(Query::CountPredecessors),
+            "5" | "neighbors" => Ok(Query::Neighbors),
+            "6" | "count-neighbors" => Ok(Query::CountNeighbors),
+            "7" | "grandchildren" => Ok(Query::Grandchildren),
+            "8" | "grandparents" => Ok(Query::Grandparents),
+            "9" | "count-nodes" => Ok(Query::CountNodes),
+            "10" | "count-no-successors" => Ok(Query::CountNoSuccessors),
+            "11" | "count-no-predecessors" => Ok(Query::CountNoPredecessors),
+            "12" | "most-neighbors" => Ok(Query::MostNeighbors),
+            "13" | "count-single-neighbor" => Ok(Query::CountSingleNeighbor),
+            "14" | "rename" => Ok(Query::Rename),
+            "15" | "similar" => Ok(Query::FindSimilar),
+            "16" | "related" => Ok(Query::Related),
+            "17" | "distant-synonyms" => Ok(Query::DistantSynonyms),
+            "18" | "distant-antonyms" => Ok(Query::DistantAntonyms),
+            "debug-nodes" => Ok(Query::DebugNodes),
+            "debug-keys" => Ok(Query::DebugKeys),
+            other => Err(format!(
+                "Unknown query: {}\nAvailable: successors, count-successors, debug-nodes, debug-keys",
+                other
+            )),
+        }
+    }
+}
+
+pub fn find_successors(
+    repo: &GraphRepository,
+    node_id: &str,
+) -> Result<Vec<Edge>, Box<dyn std::error::Error>> {
+    let cf = repo
+        .db_handle()
+        .cf_handle(CF_SUCCESSORS)
+        .ok_or("successors column family not found")?;
+
+    let mut prefix_bytes: Vec<u8> = node_id.as_bytes().to_vec();
+    prefix_bytes.push(KEY_SEPARATOR);
+
+    let iter = repo.db_handle().iterator_cf(
+        cf,
+        rocksdb::IteratorMode::From(&prefix_bytes, rocksdb::Direction::Forward),
+    );
+
+    let mut seen_targets = std::collections::HashMap::new();
+    for item in iter {
+        let (key, value_bytes) = item?;
+
+        if !key.starts_with(&prefix_bytes) {
+            break;
+        }
+        let edge: Edge = bincode::deserialize(&value_bytes)?;
+        seen_targets.entry(edge.target.0.clone()).or_insert(edge);
+    }
+
+    Ok(seen_targets.into_values().collect())
+}
+
+pub fn count_successors(
+    repo: &GraphRepository,
+    node_id: &str,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let successors: Vec<Edge> = match find_successors(repo, node_id) {
+        Ok(edges) => edges,
+        Err(e) => return Err(e),
+    };
+    let count: usize = successors.len();
+    Ok(count.try_into().unwrap())
+}
+
+pub fn find_predecessors(
+    repo: &GraphRepository,
+    node_id: &str,
+) -> Result<Vec<Edge>, Box<dyn std::error::Error>> {
+    let cf = repo
+        .db_handle()
+        .cf_handle(CF_PREDECESSORS)
+        .ok_or("predecessors column family not found")?;
+
+    let mut prefix_bytes: Vec<u8> = node_id.as_bytes().to_vec();
+    prefix_bytes.push(KEY_SEPARATOR);
+
+    let iter = repo.db_handle().iterator_cf(
+        cf,
+        rocksdb::IteratorMode::From(&prefix_bytes, rocksdb::Direction::Forward),
+    );
+
+    let mut seen_targets = std::collections::HashMap::new();
+    for item in iter {
+        let (key, value_bytes) = item?;
+
+        if !key.starts_with(&prefix_bytes) {
+            break;
+        }
+
+        let edge: Edge = bincode::deserialize(&value_bytes)?;
+        seen_targets.entry(edge.target.0.clone()).or_insert(edge);
+    }
+    Ok(seen_targets.into_values().collect())
+}
+
+pub fn count_predecessors(
+    repo: &GraphRepository,
+    node_id: &str,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let predecessors: Vec<Edge> = match find_predecessors(repo, node_id) {
+        Ok(edges) => edges,
+        Err(e) => return Err(e),
+    };
+    let count: usize = predecessors.len();
+    Ok(count.try_into().unwrap())
+}
+
+pub fn find_neighbors(
+    repo: &GraphRepository,
+    node_id: &str,
+) -> Result<Vec<Edge>, Box<dyn std::error::Error>> {
+    let successors = find_successors(repo, node_id)?;
+    let predecessors = find_predecessors(repo, node_id)?;
+
+    let mut seen_targets = std::collections::HashSet::new();
+    let mut neighbors = Vec::new();
+
+    for edge in successors.into_iter().chain(predecessors) {
+        if seen_targets.insert(edge.target.0.clone()) {
+            neighbors.push(edge);
+        }
+    }
+
+    Ok(neighbors)
+}
+
+pub fn count_neighbors(
+    repo: &GraphRepository,
+    node_id: &str,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let neighbors: Vec<Edge> = match find_neighbors(repo, node_id) {
+        Ok(edges) => edges,
+        Err(e) => return Err(e),
+    };
+    let neighbors_count: usize = neighbors.len();
+    Ok(neighbors_count.try_into().unwrap())
+}
+
+pub fn find_grandchildren(
+    repo: &GraphRepository,
+    node_id: &str,
+) -> Result<Vec<Edge>, Box<dyn std::error::Error>> {
+    let dir_successors = find_successors(repo, node_id)?;
+    let mut seen_targets = std::collections::HashMap::new();
+
+    for child in dir_successors {
+        let child_successors: Vec<Edge> = find_successors(repo, &child.target.0.clone())?;
+        for successor in child_successors {
+            seen_targets
+                .entry(successor.target.0.clone())
+                .or_insert(successor);
+        }
+    }
+    Ok(seen_targets.into_values().collect())
+}
+
+pub fn find_grandparents(
+    repo: &GraphRepository,
+    node_id: &str,
+) -> Result<Vec<Edge>, Box<dyn std::error::Error>> {
+    let dir_predecessors = find_predecessors(repo, node_id)?;
+    let mut seen_targets = std::collections::HashMap::new();
+
+    for parent in dir_predecessors {
+        let parent_predecessors: Vec<Edge> = find_predecessors(repo, &parent.target.0.clone())?;
+        for predecessor in parent_predecessors {
+            seen_targets
+                .entry(predecessor.target.0.clone())
+                .or_insert(predecessor);
+        }
+    }
+    Ok(seen_targets.into_values().collect())
+}
+
+pub fn count_nodes(repo: &GraphRepository) -> Result<u64, Box<dyn std::error::Error>> {
+    let cf = repo
+        .db_handle()
+        .cf_handle(db::CF_METADATA)
+        .ok_or("cf not found")?;
+    let key: Vec<u8> = repo
+        .db_handle()
+        .get_cf(cf, b"total_nodes")?
+        .ok_or("not found")?;
+    let value: u64 = bincode::deserialize(&key)?;
+    Ok(value)
+}
+pub fn count_no_successors(repo: &GraphRepository) -> Result<u64, Box<dyn std::error::Error>> {
+    let cf = repo
+        .db_handle()
+        .cf_handle(CF_DEGREES)
+        .ok_or("nodes degrees family not found")?;
+
+    let iter = repo
+        .db_handle()
+        .iterator_cf(cf, rocksdb::IteratorMode::Start);
+
+    let mut count = 0;
+    for item in iter {
+        let (_, value) = item?;
+        let node_degree: NodeDegree = bincode::deserialize(&value)?;
+        if node_degree.successor_count == 0 {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+pub fn count_no_predecessors(repo: &GraphRepository) -> Result<u64, Box<dyn std::error::Error>> {
+    let cf = repo
+        .db_handle()
+        .cf_handle(CF_DEGREES)
+        .ok_or("nodes degrees family not found")?;
+
+    let iter = repo
+        .db_handle()
+        .iterator_cf(cf, rocksdb::IteratorMode::Start);
+
+    let mut count: u64 = 0;
+    for item in iter {
+        let (_, value) = item?;
+        let node_degree: NodeDegree = bincode::deserialize(&value)?;
+        if node_degree.predecessor_count == 0 {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+pub fn most_neighbors(repo: &GraphRepository) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let cf = repo
+        .db_handle()
+        .cf_handle(CF_DEGREES)
+        .ok_or("nodes degrees family not found")?;
+
+    let iter = repo
+        .db_handle()
+        .iterator_cf(cf, rocksdb::IteratorMode::Start);
+
+    let mut max_count: Option<u32> = None;
+    let mut nodes = Vec::<String>::new();
+
+    for item in iter {
+        let (key, value) = item?;
+        let node_degree: NodeDegree = bincode::deserialize(&value)?;
+        let node_id = String::from_utf8_lossy(&key);
+
+        match max_count {
+            None => {
+                max_count = Some(node_degree.neighbor_count());
+                nodes.push(node_id.to_string());
+            }
+            Some(m) if node_degree.neighbor_count() > m => {
+                nodes.clear();
+                nodes.push(node_id.to_string());
+                max_count = Some(node_degree.neighbor_count());
+            }
+            Some(m) if node_degree.neighbor_count() == m => {
+                nodes.push(node_id.to_string());
+            }
+            _ => {}
+        }
+    }
+    Ok(nodes)
+}
+
+pub fn count_single_neighbor(repo: &GraphRepository) -> Result<u64, Box<dyn std::error::Error>> {
+    let cf = repo
+        .db_handle()
+        .cf_handle(CF_DEGREES)
+        .ok_or("nodes degrees family not found")?;
+
+    let iter = repo
+        .db_handle()
+        .iterator_cf(cf, rocksdb::IteratorMode::Start);
+
+    let mut count: u64 = 0;
+    for item in iter {
+        let (_, value) = item?;
+        let node_degree: NodeDegree = bincode::deserialize(&value)?;
+        if node_degree.neighbor_count() == 1 {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+pub fn rename(
+    repo: &GraphRepository,
+    old_node_id: &str,
+    new_node_id: &str,
+    new_node_label: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let db = repo.db_handle();
+    let cf_nodes = db.cf_handle(CF_NODES).ok_or("nodes cf not found")?;
+
+    if old_node_id == new_node_id {
+        db.put_cf(
+            cf_nodes,
+            new_node_id.as_bytes(),
+            bincode::serialize(&new_node_label.to_string())?,
+        )?;
+        return Ok(());
+    }
+
+    if db.get_cf(cf_nodes, new_node_id.as_bytes())?.is_some() {
+        return Err(format!("new_node_id '{}' already exists", new_node_id).into());
+    }
+
+    let cf_successors = db
+        .cf_handle(CF_SUCCESSORS)
+        .ok_or("successors cf not found")?;
+    let cf_predecessors = db
+        .cf_handle(CF_PREDECESSORS)
+        .ok_or("predecessors cf not found")?;
+    let cf_triples = db.cf_handle(db::CF_TRIPLES).ok_or("triples cf not found")?;
+    let cf_relation_index = db
+        .cf_handle(CF_RELATION_INDEX)
+        .ok_or("relation index cf not found")?;
+    let cf_degrees = db.cf_handle(CF_DEGREES).ok_or("degrees cf not found")?;
+
+    let mut prefix: Vec<u8> = old_node_id.as_bytes().to_vec();
+    prefix.push(KEY_SEPARATOR);
+
+    let mut triple_ids: HashSet<TripleId> = HashSet::new();
+    for cf in [cf_successors, cf_predecessors] {
+        let iter = db.iterator_cf(
+            cf,
+            rocksdb::IteratorMode::From(&prefix, rocksdb::Direction::Forward),
+        );
+        for item in iter {
+            let (key, value) = item?;
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            let edge: Edge = bincode::deserialize(&value)?;
+            triple_ids.insert(edge.triple_id);
+        }
+    }
+
+    let mut batch = rocksdb::WriteBatch::default();
+
+    for triple_id in triple_ids {
+        let triple_key = bincode::serialize(&triple_id)?;
+        let value = match db.get_cf(cf_triples, &triple_key)? {
+            Some(v) => v,
+            None => continue,
+        };
+        let triple: Triple = bincode::deserialize(&value)?;
+
+        let source_old = triple.source.0 == old_node_id;
+        let target_old = triple.target.0 == old_node_id;
+
+        let new_source_id = if source_old {
+            new_node_id.to_string()
+        } else {
+            triple.source.0.clone()
+        };
+        let new_target_id = if target_old {
+            new_node_id.to_string()
+        } else {
+            triple.target.0.clone()
+        };
+        let new_source_label = if source_old {
+            new_node_label.to_string()
+        } else {
+            triple.source_label.clone()
+        };
+        let new_target_label = if target_old {
+            new_node_label.to_string()
+        } else {
+            triple.target_label.clone()
+        };
+
+        let mut old_succ_key = Vec::new();
+        old_succ_key.extend_from_slice(triple.source.0.as_bytes());
+        old_succ_key.push(KEY_SEPARATOR);
+        old_succ_key.extend_from_slice(&triple_key);
+        batch.delete_cf(cf_successors, &old_succ_key);
+
+        let mut old_pred_key = Vec::new();
+        old_pred_key.extend_from_slice(triple.target.0.as_bytes());
+        old_pred_key.push(KEY_SEPARATOR);
+        old_pred_key.extend_from_slice(&triple_key);
+        batch.delete_cf(cf_predecessors, &old_pred_key);
+
+        let mut old_ri_out = Vec::new();
+        old_ri_out.extend_from_slice(triple.source.0.as_bytes());
+        old_ri_out.push(KEY_SEPARATOR);
+        old_ri_out.extend_from_slice(triple.relation.as_bytes());
+        old_ri_out.push(KEY_SEPARATOR);
+        old_ri_out.extend_from_slice(triple.target.0.as_bytes());
+        batch.delete_cf(cf_relation_index, &old_ri_out);
+
+        let mut old_ri_in = Vec::new();
+        old_ri_in.extend_from_slice(triple.target.0.as_bytes());
+        old_ri_in.push(KEY_SEPARATOR);
+        old_ri_in.extend_from_slice(triple.relation.as_bytes());
+        old_ri_in.push(KEY_SEPARATOR);
+        old_ri_in.extend_from_slice(triple.source.0.as_bytes());
+        batch.delete_cf(cf_relation_index, &old_ri_in);
+
+        let new_triple = Triple {
+            id: triple_id,
+            source: NodeId(new_source_id.clone()),
+            target: NodeId(new_target_id.clone()),
+            relation: triple.relation.clone(),
+            relation_label: triple.relation_label.clone(),
+            dimension: triple.dimension.clone(),
+            source_label: new_source_label,
+            target_label: new_target_label,
+            sentence: triple.sentence.clone(),
+            source_text: triple.source_text.clone(),
+        };
+        batch.put_cf(cf_triples, &triple_key, bincode::serialize(&new_triple)?);
+
+        let mut new_succ_key = Vec::new();
+        new_succ_key.extend_from_slice(new_source_id.as_bytes());
+        new_succ_key.push(KEY_SEPARATOR);
+        new_succ_key.extend_from_slice(&triple_key);
+        let new_succ_edge = Edge {
+            triple_id,
+            target: NodeId(new_target_id.clone()),
+            relation: triple.relation.clone(),
+        };
+        batch.put_cf(
+            cf_successors,
+            new_succ_key,
+            bincode::serialize(&new_succ_edge)?,
+        );
+
+        let mut new_pred_key = Vec::new();
+        new_pred_key.extend_from_slice(new_target_id.as_bytes());
+        new_pred_key.push(KEY_SEPARATOR);
+        new_pred_key.extend_from_slice(&triple_key);
+        let new_pred_edge = Edge {
+            triple_id,
+            target: NodeId(new_source_id.clone()),
+            relation: triple.relation.clone(),
+        };
+        batch.put_cf(
+            cf_predecessors,
+            new_pred_key,
+            bincode::serialize(&new_pred_edge)?,
+        );
+
+        let mut new_ri_out = Vec::new();
+        new_ri_out.extend_from_slice(new_source_id.as_bytes());
+        new_ri_out.push(KEY_SEPARATOR);
+        new_ri_out.extend_from_slice(triple.relation.as_bytes());
+        new_ri_out.push(KEY_SEPARATOR);
+        new_ri_out.extend_from_slice(new_target_id.as_bytes());
+        batch.put_cf(
+            cf_relation_index,
+            new_ri_out,
+            bincode::serialize(&DIRECTION_OUTGOING)?,
+        );
+
+        let mut new_ri_in = Vec::new();
+        new_ri_in.extend_from_slice(new_target_id.as_bytes());
+        new_ri_in.push(KEY_SEPARATOR);
+        new_ri_in.extend_from_slice(triple.relation.as_bytes());
+        new_ri_in.push(KEY_SEPARATOR);
+        new_ri_in.extend_from_slice(new_source_id.as_bytes());
+        batch.put_cf(
+            cf_relation_index,
+            new_ri_in,
+            bincode::serialize(&DIRECTION_INCOMING)?,
+        );
+    }
+
+    batch.delete_cf(cf_nodes, old_node_id.as_bytes());
+    batch.put_cf(
+        cf_nodes,
+        new_node_id.as_bytes(),
+        bincode::serialize(&new_node_label.to_string())?,
+    );
+
+    if let Some(value) = db.get_cf(cf_degrees, old_node_id.as_bytes())? {
+        batch.delete_cf(cf_degrees, old_node_id.as_bytes());
+        batch.put_cf(cf_degrees, new_node_id.as_bytes(), value);
+    }
+
+    db.write(batch)?;
+    Ok(())
+}
+
+pub fn find_similar(
+    repo: &GraphRepository,
+    node_id: &str,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let cf = repo
+        .db_handle()
+        .cf_handle(CF_RELATION_INDEX)
+        .ok_or("relation index column family not found")?;
+
+    let mut prefix_bytes: Vec<u8> = node_id.as_bytes().to_vec();
+    prefix_bytes.push(KEY_SEPARATOR);
+
+    let iter = repo.db_handle().iterator_cf(
+        cf,
+        rocksdb::IteratorMode::From(&prefix_bytes, rocksdb::Direction::Forward),
+    );
+
+    let mut seen = std::collections::HashSet::new();
+    for item in iter {
+        let (key, _) = item?;
+
+        if !key.starts_with(&prefix_bytes) {
+            break;
+        }
+
+        let remaining = &key[prefix_bytes.len()..];
+        if let Some(sep_pos) = remaining.iter().position(|&b| b == KEY_SEPARATOR) {
+            let relation = &remaining[..sep_pos];
+            let other_id = &remaining[sep_pos + 1..];
+
+            let mut second_prefix = Vec::new();
+            second_prefix.extend_from_slice(other_id);
+            second_prefix.push(KEY_SEPARATOR);
+            second_prefix.extend_from_slice(relation);
+            second_prefix.push(KEY_SEPARATOR);
+
+            let next_iter = repo.db_handle().iterator_cf(
+                cf,
+                rocksdb::IteratorMode::From(&second_prefix, rocksdb::Direction::Forward),
+            );
+
+            for item in next_iter {
+                let (inner_key, _) = item?;
+
+                if !inner_key.starts_with(&second_prefix) {
+                    break;
+                }
+
+                let similar_node =
+                    String::from_utf8_lossy(&inner_key[second_prefix.len()..]).to_string();
+                if similar_node == node_id {
+                    continue;
+                }
+
+                seen.insert(similar_node);
+            }
+        } else {
+            println!("  (no separator found) | key bytes: {:?}", key);
+        }
+    }
+
+    Ok(seen.into_iter().collect())
+}
+
+pub fn check_relation(
+    repo: &GraphRepository,
+    node_id1: &str,
+    node_id2: &str,
+) -> Result<Option<Vec<String>>, Box<dyn std::error::Error>> {
+    if node_id1 == node_id2 {
+        return Ok(Some(vec![node_id1.to_string()]));
+    }
+
+    let mut parent_fwd: HashMap<String, Option<String>> = HashMap::new();
+    let mut parent_bwd: HashMap<String, Option<String>> = HashMap::new();
+    let mut queue_fwd: VecDeque<String> = VecDeque::new();
+    let mut queue_bwd: VecDeque<String> = VecDeque::new();
+
+    parent_fwd.insert(node_id1.to_string(), None);
+    parent_bwd.insert(node_id2.to_string(), None);
+    queue_fwd.push_back(node_id1.to_string());
+    queue_bwd.push_back(node_id2.to_string());
+
+    let reconstruct = |meet: &str,
+                       parent_fwd: &HashMap<String, Option<String>>,
+                       parent_bwd: &HashMap<String, Option<String>>|
+     -> Vec<String> {
+        let mut left: Vec<String> = Vec::new();
+        let mut cur = Some(meet.to_string());
+        while let Some(n) = cur {
+            cur = parent_fwd.get(&n).cloned().flatten();
+            left.push(n);
+        }
+        left.reverse();
+
+        let mut right: Vec<String> = Vec::new();
+        let mut cur = parent_bwd.get(meet).cloned().flatten();
+        while let Some(n) = cur {
+            right.push(n.clone());
+            cur = parent_bwd.get(&n).cloned().flatten();
+        }
+        left.extend(right);
+        left
+    };
+
+    let mut expand = |queue: &mut VecDeque<String>,
+                      visited: &mut HashMap<String, Option<String>>,
+                      other: &HashMap<String, Option<String>>|
+     -> Result<Option<String>, Box<dyn std::error::Error>> {
+        let layer_size = queue.len();
+        for _ in 0..layer_size {
+            let current = match queue.pop_front() {
+                Some(n) => n,
+                None => break,
+            };
+            for neighbor in find_neighbors(repo, &current)? {
+                let next = neighbor.target.0;
+                if visited.contains_key(&next) {
+                    continue;
+                }
+                visited.insert(next.clone(), Some(current.clone()));
+                if other.contains_key(&next) {
+                    return Ok(Some(next));
+                }
+                queue.push_back(next);
+            }
+        }
+        Ok(None)
+    };
+
+    while !queue_fwd.is_empty() && !queue_bwd.is_empty() {
+        if queue_fwd.len() <= queue_bwd.len() {
+            if let Some(meet) = expand(&mut queue_fwd, &mut parent_fwd, &parent_bwd)? {
+                return Ok(Some(reconstruct(&meet, &parent_fwd, &parent_bwd)));
+            }
+        } else {
+            if let Some(meet) = expand(&mut queue_bwd, &mut parent_bwd, &parent_fwd)? {
+                return Ok(Some(reconstruct(&meet, &parent_fwd, &parent_bwd)));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+fn parse_syn_ant_edge(suffix: &[u8]) -> Option<(u8, String)> {
+    let sep = suffix.iter().position(|&b| b == KEY_SEPARATOR)?;
+    let relation = &suffix[..sep];
+    let flip = match relation {
+        SYN_RELATION => PARITY_SYNONYM,
+        ANT_RELATION => PARITY_ANTONYM,
+        _ => return None,
+    };
+    let other = std::str::from_utf8(&suffix[sep + 1..]).ok()?.to_string();
+    Some((flip, other))
+}
+
+fn syn_ant_neighbors(
+    repo: &GraphRepository,
+    node_id: &str,
+) -> Result<Vec<(u8, String)>, Box<dyn std::error::Error>> {
+    let cf = repo
+        .db_handle()
+        .cf_handle(CF_RELATION_INDEX)
+        .ok_or("relation index cf not found")?;
+
+    let mut prefix = node_id.as_bytes().to_vec();
+    prefix.push(KEY_SEPARATOR);
+
+    let iter = repo.db_handle().iterator_cf(
+        cf,
+        rocksdb::IteratorMode::From(&prefix, rocksdb::Direction::Forward),
+    );
+
+    let mut edges = Vec::new();
+    for item in iter {
+        let (key, _) = item?;
+        if !key.starts_with(&prefix) {
+            break;
+        }
+        if let Some(edge) = parse_syn_ant_edge(&key[prefix.len()..]) {
+            edges.push(edge);
+        }
+    }
+    Ok(edges)
+}
+
+fn find_distant_by_parity(
+    repo: &GraphRepository,
+    node_id: &str,
+    distance: u64,
+    want_parity: u8,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let mut seen: HashMap<(String, u8), u64> = HashMap::new();
+    let mut queue: VecDeque<(String, u8, u64)> = VecDeque::new();
+
+    seen.insert((node_id.to_string(), PARITY_SYNONYM), 0);
+    queue.push_back((node_id.to_string(), PARITY_SYNONYM, 0));
+
+    while let Some((current, parity, depth)) = queue.pop_front() {
+        if depth == distance {
+            continue;
+        }
+        for (flip, other) in syn_ant_neighbors(repo, &current)? {
+            let next = (other, parity ^ flip);
+            if let Entry::Vacant(slot) = seen.entry(next.clone()) {
+                slot.insert(depth + 1);
+                queue.push_back((next.0, next.1, depth + 1));
+            }
+        }
+    }
+
+    let mut results = Vec::new();
+    for ((node, parity), depth) in seen {
+        if parity == want_parity && depth == distance && node != node_id {
+            results.push(node);
+        }
+    }
+    Ok(results)
+}
+
+pub fn find_distant_synonyms(
+    repo: &GraphRepository,
+    node_id: &str,
+    distance: u64,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    find_distant_by_parity(repo, node_id, distance, 0)
+}
+
+pub fn find_distant_antonyms(
+    repo: &GraphRepository,
+    node_id: &str,
+    distance: u64,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    find_distant_by_parity(repo, node_id, distance, 1)
+}
+
+pub fn debug_list_nodes(
+    repo: &GraphRepository,
+    limit: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cf = repo
+        .db_handle()
+        .cf_handle(CF_NODES)
+        .ok_or("nodes column family not found")?;
+
+    let iter = repo
+        .db_handle()
+        .iterator_cf(cf, rocksdb::IteratorMode::Start);
+
+    println!("\n=== First {} nodes in 'nodes' CF ===", limit);
+    let mut count = 0;
+    for item in iter {
+        if count >= limit {
+            break;
+        }
+        let (key, value) = item?;
+        let node_id = String::from_utf8_lossy(&key);
+        let label: String = bincode::deserialize(&value).unwrap_or_default();
+        println!("  {} -> {}", node_id, label);
+        count += 1;
+    }
+    Ok(())
+}
+
+pub fn debug_successors_keys(
+    repo: &GraphRepository,
+    limit: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cf = repo
+        .db_handle()
+        .cf_handle(CF_SUCCESSORS)
+        .ok_or("successors column family not found")?;
+
+    let iter = repo
+        .db_handle()
+        .iterator_cf(cf, rocksdb::IteratorMode::Start);
+
+    println!("\n=== First {} raw keys in 'successors' CF ===", limit);
+    let mut count = 0;
+    for item in iter {
+        if count >= limit {
+            break;
+        }
+        let (key, _) = item?;
+        if let Some(sep_pos) = key.iter().position(|&b| b == KEY_SEPARATOR) {
+            let node_part = String::from_utf8_lossy(&key[..sep_pos]);
+            println!(
+                "  node_id: {:<20} | full key bytes: {:?}",
+                node_part,
+                &key[..sep_pos + 1]
+            );
+        } else {
+            println!("  (no separator found) | key bytes: {:?}", key);
+        }
+        count += 1;
+    }
+    Ok(())
+}
+
+pub fn get_node_label(repo: &GraphRepository, node_id: &str) -> Option<String> {
+    let cf = repo.db_handle().cf_handle(CF_NODES)?;
+    let value = repo.db_handle().get_cf(cf, node_id.as_bytes()).ok()??;
+    let label: String = bincode::deserialize(&value).ok()?;
+    (!label.is_empty()).then_some(label)
+}
+
+/// Degree counts for a node, read directly from `CF_DEGREES`.
+///
+/// A single point lookup — used as the hub guard before expanding, so a
+/// high-degree node can be detected without scanning all of its edges.
+pub fn get_degree(repo: &GraphRepository, node_id: &str) -> Option<NodeDegree> {
+    let cf = repo.db_handle().cf_handle(CF_DEGREES)?;
+    let value = repo.db_handle().get_cf(cf, node_id.as_bytes()).ok()??;
+    bincode::deserialize(&value).ok()
+}
+
+/// Like [`find_successors`] but stops after `limit` distinct neighbours.
+pub fn find_successors_limited(
+    repo: &GraphRepository,
+    node_id: &str,
+    limit: usize,
+) -> Result<Vec<Edge>, Box<dyn std::error::Error>> {
+    find_adjacent_limited(repo, CF_SUCCESSORS, node_id, limit)
+}
+
+/// Like [`find_predecessors`] but stops after `limit` distinct neighbours.
+pub fn find_predecessors_limited(
+    repo: &GraphRepository,
+    node_id: &str,
+    limit: usize,
+) -> Result<Vec<Edge>, Box<dyn std::error::Error>> {
+    find_adjacent_limited(repo, CF_PREDECESSORS, node_id, limit)
+}
+
+/// Shared prefix-scan for the limited successor/predecessor finders: walks the
+/// adjacency column family for `node_id` and stops once `limit` distinct
+/// neighbours have been collected (first edge per target wins, as in the
+/// unbounded finders).
+fn find_adjacent_limited(
+    repo: &GraphRepository,
+    cf_name: &str,
+    node_id: &str,
+    limit: usize,
+) -> Result<Vec<Edge>, Box<dyn std::error::Error>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let cf = repo
+        .db_handle()
+        .cf_handle(cf_name)
+        .ok_or("adjacency column family not found")?;
+
+    let mut prefix_bytes: Vec<u8> = node_id.as_bytes().to_vec();
+    prefix_bytes.push(KEY_SEPARATOR);
+
+    let iter = repo.db_handle().iterator_cf(
+        cf,
+        rocksdb::IteratorMode::From(&prefix_bytes, rocksdb::Direction::Forward),
+    );
+
+    let mut seen_targets: HashMap<String, Edge> = HashMap::new();
+    for item in iter {
+        let (key, value_bytes) = item?;
+        if !key.starts_with(&prefix_bytes) {
+            break;
+        }
+        let edge: Edge = bincode::deserialize(&value_bytes)?;
+        seen_targets.entry(edge.target.0.clone()).or_insert(edge);
+        if seen_targets.len() >= limit {
+            break;
+        }
+    }
+    Ok(seen_targets.into_values().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::connect_to_db;
+
+    fn succ_key(src: &str, tid: u64) -> Vec<u8> {
+        let mut k = src.as_bytes().to_vec();
+        k.push(KEY_SEPARATOR);
+        k.extend_from_slice(&bincode::serialize(&TripleId(tid)).unwrap());
+        k
+    }
+
+    /// Build a throwaway RocksDB in the temp dir, seeded so node "a" has five
+    /// successors (b..f) and a stored degree. Each test uses a unique `tag` so
+    /// the parallel test runner never opens the same DB twice.
+    fn fixture(tag: &str) -> GraphRepository {
+        let path = std::env::temp_dir().join(format!("db2-qtest-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let db = connect_to_db(path.to_str().unwrap()).unwrap();
+        {
+            let cf_succ = db.cf_handle(CF_SUCCESSORS).unwrap();
+            for (tid, tgt) in [(1u64, "b"), (2, "c"), (3, "d"), (4, "e"), (5, "f")] {
+                let edge = Edge {
+                    triple_id: TripleId(tid),
+                    target: NodeId(tgt.into()),
+                    relation: "/r/RelatedTo".into(),
+                };
+                db.put_cf(cf_succ, succ_key("a", tid), bincode::serialize(&edge).unwrap())
+                    .unwrap();
+            }
+            let cf_deg = db.cf_handle(CF_DEGREES).unwrap();
+            let deg = NodeDegree {
+                successor_count: 5,
+                predecessor_count: 0,
+                unique_neighbor_count: 5,
+            };
+            db.put_cf(cf_deg, b"a", bincode::serialize(&deg).unwrap())
+                .unwrap();
+        }
+        GraphRepository::new(db)
+    }
+
+    #[test]
+    fn get_degree_reads_stored_degree() {
+        let repo = fixture("deg");
+        let deg = get_degree(&repo, "a").expect("degree present");
+        assert_eq!(deg.successor_count, 5);
+        assert_eq!(deg.unique_neighbor_count, 5);
+    }
+
+    #[test]
+    fn get_degree_missing_node_is_none() {
+        let repo = fixture("degmiss");
+        assert!(get_degree(&repo, "zzz").is_none());
+    }
+
+    #[test]
+    fn find_successors_limited_caps_distinct_neighbours() {
+        let repo = fixture("succlim");
+        assert_eq!(find_successors_limited(&repo, "a", 3).unwrap().len(), 3);
+        assert_eq!(find_successors_limited(&repo, "a", 100).unwrap().len(), 5);
+    }
+}

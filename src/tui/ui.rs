@@ -1,0 +1,648 @@
+use crate::tui::app::{App, CanvasViewport, InputMode, Screen};
+use crate::tui::explorer::density::DensityGrid;
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::symbols::Marker;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::canvas::{Canvas, Circle, Line as CanvasLine, Points};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
+
+const TITLE_BAR_HEIGHT: u16 = 3;
+const STATUS_BAR_HEIGHT: u16 = 2;
+const LEFT_PANEL_WIDTH: u16 = 30;
+const INPUT_BAR_HEIGHT: u16 = 3;
+const LABEL_LIMIT: usize = 24;
+const DENSITY_THRESHOLD: usize = 600;
+const DENSITY_LEVELS: usize = 8;
+
+pub fn render(frame: &mut Frame, app: &App) {
+    match app.screen {
+        Screen::Queries => render_queries(frame, app),
+        Screen::Explorer => render_explorer(frame, app),
+    }
+}
+
+fn render_queries(frame: &mut Frame, app: &App) {
+    let area = frame.area();
+
+    let [title_area, main_area, status_area] = Layout::vertical([
+        Constraint::Length(TITLE_BAR_HEIGHT),
+        Constraint::Min(0),
+        Constraint::Length(STATUS_BAR_HEIGHT),
+    ])
+    .areas(area);
+
+    let [left_area, right_area] =
+        Layout::horizontal([Constraint::Length(LEFT_PANEL_WIDTH), Constraint::Min(10)])
+            .areas(main_area);
+
+    let [input_area, results_area] =
+        Layout::vertical([Constraint::Length(INPUT_BAR_HEIGHT), Constraint::Min(0)])
+            .areas(right_area);
+
+    render_title_bar(frame, title_area);
+    render_query_list(frame, left_area, app);
+    render_input_bar(frame, input_area, app);
+    render_results_panel(frame, results_area, app);
+    render_status_bar(frame, status_area, app);
+}
+
+fn render_title_bar(frame: &mut Frame, area: Rect) {
+    let title = Paragraph::new(Line::from(vec![Span::styled(
+        " Graph DB Explorer ",
+        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+    )]))
+    .block(Block::bordered().style(Style::new().fg(Color::Cyan)));
+    frame.render_widget(title, area);
+}
+
+fn render_query_list(frame: &mut Frame, area: Rect, app: &App) {
+    let border_style = if app.input_mode == InputMode::Navigating {
+        Style::new().fg(Color::Yellow)
+    } else {
+        Style::new().fg(Color::DarkGray)
+    };
+    let block = Block::bordered()
+        .title(" Queries ")
+        .border_style(border_style);
+
+    let items: Vec<ListItem> = app
+        .query_items
+        .iter()
+        .map(|q| ListItem::new(Span::raw(q.label.clone())))
+        .collect();
+
+    let list = List::new(items)
+        .block(block)
+        .highlight_style(
+            Style::new()
+                .bg(Color::Blue)
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol("▐ ");
+
+    frame.render_stateful_widget(list, area, &mut app.query_list_state.clone());
+}
+
+fn render_input_bar(frame: &mut Frame, area: Rect, app: &App) {
+    let editing = app.input_mode == InputMode::Editing;
+    let border_style = if editing {
+        Style::new().fg(Color::Yellow)
+    } else {
+        Style::new().fg(Color::DarkGray)
+    };
+    let label = match app.selected_query() {
+        Some(q) => format!(" Input — {} ", q.label),
+        None => " Input ".to_string(),
+    };
+
+    let block = Block::bordered().title(label).border_style(border_style);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let content = if editing {
+        format!("> {}", app.input_buffer)
+    } else if app.input_buffer.is_empty() {
+        "Press Enter to enter input mode".to_string()
+    } else {
+        format!("  {}", app.input_buffer)
+    };
+
+    let style = if editing {
+        Style::new().fg(Color::Yellow)
+    } else {
+        Style::new().fg(Color::DarkGray)
+    };
+    let para = Paragraph::new(Span::styled(content, style));
+    frame.render_widget(para, inner);
+
+    if editing {
+        let visual_width: u16 = app
+            .input_buffer
+            .chars()
+            .take(app.cursor_pos)
+            .map(|c| if c.is_ascii() { 1 } else { 2 })
+            .sum();
+        let x = inner.x + 2 + visual_width;
+        let y = inner.y;
+        if x < inner.x + inner.width {
+            frame.set_cursor_position((x, y));
+        }
+    }
+}
+
+fn render_results_panel(frame: &mut Frame, area: Rect, app: &App) {
+    let block = Block::bordered().title(" Results ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+
+    let Some(result) = &app.result else {
+        let hint = Paragraph::new(vec![
+            Line::from("Select a query and press Enter."),
+            Line::from(""),
+            Line::from(Span::styled(
+                "Workflow:",
+                Style::new().add_modifier(Modifier::BOLD),
+            )),
+            Line::from("  1. Use ↑/↓ (or j/k) to select a query"),
+            Line::from("  2. Press Enter to type a node ID"),
+            Line::from("  3. Press Enter again to execute"),
+            Line::from("  4. Press Esc to go back to the menu"),
+            Line::from("  5. Press q to quit"),
+        ])
+        .style(Style::new().fg(Color::Gray))
+        .wrap(Wrap { trim: false });
+        frame.render_widget(hint, inner);
+        return;
+    };
+
+    let [title_area, body_area, footer_area] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+
+    let title = Paragraph::new(Line::from(Span::styled(
+        result.title.as_str(),
+        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+    )))
+    .wrap(Wrap { trim: true });
+    frame.render_widget(title, title_area);
+
+    if let Some(err) = &result.error {
+        let err_para = Paragraph::new(Line::from(Span::styled(
+            err.as_str(),
+            Style::new().fg(Color::Red),
+        )))
+        .wrap(Wrap { trim: true });
+        frame.render_widget(err_para, body_area);
+    } else if result.rows.is_empty() {
+        let empty = Paragraph::new(Span::styled(
+            "(no results)",
+            Style::new().fg(Color::DarkGray),
+        ));
+        frame.render_widget(empty, body_area);
+    } else {
+        let max_rows = body_area.height as usize;
+        let max_len = result.rows.iter().map(|r| r.label.len()).max().unwrap_or(0);
+        let items: Vec<ListItem> = result
+            .rows
+            .iter()
+            .take(max_rows)
+            .map(|r| {
+                let line = format!("{:<width$}  {}", r.label, r.id, width = max_len);
+                ListItem::new(Span::raw(line))
+            })
+            .collect();
+        let list = List::new(items);
+        frame.render_widget(list, body_area);
+    }
+
+    let footer = format!("{} row(s) · {:.2} ms", result.rows.len(), result.elapsed_ms);
+    let footer_para = Paragraph::new(Span::styled(footer, Style::new().fg(Color::Gray)));
+    frame.render_widget(footer_para, footer_area);
+}
+
+fn render_status_bar(frame: &mut Frame, area: Rect, app: &App) {
+    let mode_indicator = match app.input_mode {
+        InputMode::Navigating => "NAV",
+        InputMode::Editing => "INPUT",
+    };
+
+    let hints: Vec<Span> = match app.input_mode {
+        InputMode::Navigating => vec![
+            Span::styled("q: quit", Style::new().fg(Color::Gray)),
+            Span::raw("  "),
+            Span::styled("↑↓/jk: navigate", Style::new().fg(Color::Gray)),
+            Span::raw("  "),
+            Span::styled("Enter: select", Style::new().fg(Color::Gray)),
+        ],
+        InputMode::Editing => vec![
+            Span::styled("Enter: run", Style::new().fg(Color::Gray)),
+            Span::raw("  "),
+            Span::styled("Esc: cancel", Style::new().fg(Color::Gray)),
+            Span::raw("  "),
+            Span::styled("←/→: move cursor", Style::new().fg(Color::Gray)),
+        ],
+    };
+
+    let mut status_text: Vec<Span> = vec![
+        Span::styled(format!(" Mode: {} ", mode_indicator), Style::new().bold()),
+        Span::raw(" | "),
+        Span::raw(app.status_msg.as_str()),
+        Span::raw("  |  "),
+    ];
+    status_text.extend(hints);
+
+    let status =
+        Paragraph::new(Line::from(status_text)).block(Block::default().borders(Borders::TOP));
+    frame.render_widget(status, area);
+}
+
+fn render_explorer(frame: &mut Frame, app: &App) {
+    let area = frame.area();
+    let [title_area, main_area, input_area, status_area] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Min(0),
+        Constraint::Length(3),
+        Constraint::Length(2),
+    ])
+    .areas(area);
+
+    let title = Paragraph::new(Line::from(Span::styled(
+        " Graph Explorer  —  Tab: switch to Queries ",
+        Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD),
+    )))
+    .block(Block::bordered().style(Style::new().fg(Color::Magenta)));
+    frame.render_widget(title, title_area);
+
+    let ws = &app.explorer.ws;
+    let selected = ws.selected();
+
+    // Force-directed canvas (full width)
+    let positions = app.explorer.positions();
+    let canvas_block = Block::bordered().title(format!(
+        " Graph  ({} nodes / {} edges)  ·  zoom {:.1}x  —  click a node to open it ",
+        ws.node_count(),
+        ws.edge_count(),
+        app.explorer.zoom(),
+    ));
+    let canvas_inner = canvas_block.inner(main_area);
+    if ws.node_count() == 0 {
+        app.last_canvas_viewport.set(None);
+        let hint = Paragraph::new(vec![
+            Line::from("Working set is empty."),
+            Line::from(""),
+            Line::from("/   search a node id (e.g. /c/en/dog) to seed"),
+            Line::from("e   expand outgoing    i  incoming    b  both"),
+            Line::from("j/k select    x dismiss    p pin"),
+        ])
+        .style(Style::new().fg(Color::Gray))
+        .block(canvas_block);
+        frame.render_widget(hint, main_area);
+    } else {
+        let pt = |id: &crate::models::NodeId| positions.get(id).map(|p| (p.x as f64, p.y as f64));
+        let xs: Vec<f64> = ws
+            .nodes()
+            .iter()
+            .filter_map(|n| pt(&n.id))
+            .map(|(x, _)| x)
+            .collect();
+        let ys: Vec<f64> = ws
+            .nodes()
+            .iter()
+            .filter_map(|n| pt(&n.id))
+            .map(|(_, y)| y)
+            .collect();
+        let [cmin_x, cmax_x] = padded_bounds(&xs);
+        let [cmin_y, cmax_y] = padded_bounds(&ys);
+        let ([min_x, max_x], [min_y, max_y]) =
+            app.explorer.view_bounds([cmin_x, cmax_x, cmin_y, cmax_y]);
+        // Node radius scales with the graph's own size (so nodes stay a sensible
+        // on-screen size at any node count) and grows/shrinks with zoom. Capped
+        // so it never fills the view; below ~0.7x zoom it collapses to dots.
+        let view_span = (max_x - min_x).max(max_y - min_y);
+        let content_span = (cmax_x - cmin_x).max(cmax_y - cmin_y);
+        let node_r = (content_span * 0.012).min(view_span * 0.07);
+        let halo_r = (node_r * 1.8).max(view_span * 0.03);
+        let draw_node_circles = node_r >= view_span * 0.008;
+        app.last_canvas_viewport.set(Some(CanvasViewport {
+            area: canvas_inner,
+            x_bounds: [min_x, max_x],
+            y_bounds: [min_y, max_y],
+        }));
+
+        let in_view = |(x, y): (f64, f64)| x >= min_x && x <= max_x && y >= min_y && y <= max_y;
+        let visible_count = ws
+            .nodes()
+            .iter()
+            .filter(|n| pt(&n.id).is_some_and(in_view))
+            .count();
+
+        let density_mode = visible_count > DENSITY_THRESHOLD;
+
+        let edge_segs: Vec<(f64, f64, f64, f64, Color)> = ws
+            .edges()
+            .iter()
+            .filter_map(|e| {
+                if density_mode && selected != Some(&e.source) && selected != Some(&e.target) {
+                    return None;
+                }
+                let a = pt(&e.source)?;
+                let b = pt(&e.target)?;
+                if !in_view(a) && !in_view(b) {
+                    return None; // both endpoints off-screen
+                }
+                Some((a.0, a.1, b.0, b.1, relation_color(&e.relation)))
+            })
+            .collect();
+
+        // Detail mode draws individual node points; density mode bins them into
+        // a heatmap drawn as a handful of batched point layers.
+        let node_pts: Vec<(f64, f64)> = if density_mode {
+            Vec::new()
+        } else {
+            ws.nodes().iter().filter_map(|n| pt(&n.id)).collect()
+        };
+        let density_buckets: Vec<Vec<(f64, f64)>> = if density_mode {
+            let gw = (canvas_inner.width as usize).saturating_mul(2).max(1);
+            let gh = (canvas_inner.height as usize).saturating_mul(4).max(1);
+            let mut grid = DensityGrid::new(gw, gh, [min_x, max_x], [min_y, max_y]);
+            for n in ws.nodes() {
+                if let Some((x, y)) = pt(&n.id) {
+                    grid.splat(x, y);
+                }
+            }
+            grid.buckets(DENSITY_LEVELS)
+        } else {
+            Vec::new()
+        };
+
+        // Labels: density mode shows only the selected node; detail mode labels
+        // all visible nodes when few are in view, else selection + neighbours.
+        let label_pts: Vec<(f64, f64, String)> = if density_mode {
+            selected
+                .and_then(|sel| {
+                    pt(sel).map(|(x, y)| (x, y, abbrev(ws.label(sel).unwrap_or(sel.0.as_str()))))
+                })
+                .into_iter()
+                .collect()
+        } else if visible_count <= LABEL_LIMIT {
+            ws.nodes()
+                .iter()
+                .filter_map(|n| {
+                    let (x, y) = pt(&n.id)?;
+                    in_view((x, y))
+                        .then(|| (x, y, abbrev(ws.label(&n.id).unwrap_or(n.id.0.as_str()))))
+                })
+                .collect()
+        } else if let Some(sel) = selected {
+            let mut v = Vec::new();
+            if let Some((x, y)) = pt(sel) {
+                v.push((x, y, abbrev(ws.label(sel).unwrap_or(sel.0.as_str()))));
+            }
+            for e in ws.edges() {
+                let other = if &e.source == sel {
+                    Some(&e.target)
+                } else if &e.target == sel {
+                    Some(&e.source)
+                } else {
+                    None
+                };
+                let Some(id) = other else { continue };
+                let Some((x, y)) = pt(id) else { continue };
+                v.push((x, y, abbrev(ws.label(id).unwrap_or(id.0.as_str()))));
+            }
+            v
+        } else {
+            Vec::new()
+        };
+
+        let sel_pt = selected.and_then(pt);
+
+        let canvas = Canvas::default()
+            .block(canvas_block)
+            .marker(Marker::Braille)
+            .x_bounds([min_x, max_x])
+            .y_bounds([min_y, max_y])
+            .paint(move |ctx| {
+                for &(x1, y1, x2, y2, color) in &edge_segs {
+                    ctx.draw(&CanvasLine::new(x1, y1, x2, y2, color));
+                }
+                ctx.layer();
+                if density_mode {
+                    for (level, coords) in density_buckets.iter().enumerate() {
+                        if !coords.is_empty() {
+                            ctx.draw(&Points {
+                                coords: coords.as_slice(),
+                                color: density_color(level, DENSITY_LEVELS),
+                            });
+                        }
+                    }
+                } else {
+                    ctx.draw(&Points {
+                        coords: node_pts.as_slice(),
+                        color: Color::Gray,
+                    });
+                    // Zoom-scaled node circles, culled to the visible window.
+                    if draw_node_circles {
+                        for &(x, y) in &node_pts {
+                            if x >= min_x - node_r
+                                && x <= max_x + node_r
+                                && y >= min_y - node_r
+                                && y <= max_y + node_r
+                            {
+                                ctx.draw(&Circle {
+                                    x,
+                                    y,
+                                    radius: node_r,
+                                    color: Color::Gray,
+                                });
+                            }
+                        }
+                    }
+                }
+                if let Some((sx, sy)) = sel_pt {
+                    ctx.draw(&Circle {
+                        x: sx,
+                        y: sy,
+                        radius: halo_r,
+                        color: Color::Cyan,
+                    });
+                    ctx.draw(&Points {
+                        coords: &[(sx, sy)],
+                        color: Color::Cyan,
+                    });
+                }
+                ctx.layer();
+                for (x, y, label) in &label_pts {
+                    ctx.print(
+                        *x,
+                        *y,
+                        Span::styled(label.clone(), Style::new().fg(Color::White)),
+                    );
+                }
+            });
+        frame.render_widget(canvas, main_area);
+
+        // Relation colour legend (top-right overlay).
+        let mut rels: Vec<&str> = ws.edges().iter().map(|e| e.relation.as_str()).collect();
+        rels.sort_unstable();
+        rels.dedup();
+        if !rels.is_empty() {
+            let shown = rels.len().min(7);
+            let name_w = rels
+                .iter()
+                .take(shown)
+                .map(|r| short_relation(r).len())
+                .max()
+                .unwrap_or(8);
+            let legend_lines: Vec<Line> = rels
+                .iter()
+                .take(shown)
+                .map(|r| {
+                    Line::from(vec![
+                        Span::styled("██ ", Style::new().fg(relation_color(r))),
+                        Span::raw(short_relation(r).to_string()),
+                    ])
+                })
+                .collect();
+            let w = (name_w as u16 + 5).min(main_area.width);
+            let h = (shown as u16 + 2).min(main_area.height);
+            if w > 4 && h > 2 {
+                let lx = main_area.x + main_area.width.saturating_sub(w + 1);
+                let ly = main_area.y + 1;
+                let legend_area = Rect::new(lx, ly, w, h);
+                frame.render_widget(Clear, legend_area);
+                frame.render_widget(
+                    Paragraph::new(legend_lines).block(Block::bordered().title(" relations ")),
+                    legend_area,
+                );
+            }
+        }
+    }
+
+    // Search input bar
+    let editing = app.input_mode == InputMode::Editing;
+    let input_style = if editing {
+        Style::new().fg(Color::Yellow)
+    } else {
+        Style::new().fg(Color::DarkGray)
+    };
+    let input_text = if editing {
+        format!("> {}", app.input_buffer)
+    } else {
+        "Press / to search".to_string()
+    };
+    let input = Paragraph::new(Span::styled(input_text, input_style)).block(
+        Block::bordered()
+            .title(" Search ")
+            .border_style(input_style),
+    );
+    frame.render_widget(input, input_area);
+
+    // Status bar
+    let status = format!(
+        " {}  |  {} nodes / {} edges  |  click open · e/i/b expand · scroll/±/0 zoom · arrows pan · / search · q quit",
+        app.explorer.status,
+        ws.node_count(),
+        ws.edge_count(),
+    );
+    let status_bar =
+        Paragraph::new(Span::raw(status)).block(Block::default().borders(Borders::TOP));
+    frame.render_widget(status_bar, status_area);
+}
+
+/// Trim a relation id like `/r/RelatedTo` down to its short form `RelatedTo`.
+fn short_relation(relation: &str) -> &str {
+    relation.rsplit('/').next().unwrap_or(relation)
+}
+
+/// Bounds covering `vals` with 10% padding; never degenerate.
+fn padded_bounds(vals: &[f64]) -> [f64; 2] {
+    if vals.is_empty() {
+        return [-20.0, 20.0];
+    }
+    let mut lo = vals.iter().copied().fold(f64::INFINITY, f64::min);
+    let mut hi = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if hi - lo < 1.0 {
+        lo -= 10.0;
+        hi += 10.0;
+    }
+    let pad = (hi - lo) * 0.1;
+    [lo - pad, hi + pad]
+}
+
+/// Truncate a label so canvas text stays readable.
+fn abbrev(s: &str) -> String {
+    const MAX: usize = 16;
+    if s.chars().count() > MAX {
+        let head: String = s.chars().take(MAX - 1).collect();
+        format!("{head}…")
+    } else {
+        s.to_string()
+    }
+}
+
+/// Cold→hot colour for a density-heatmap level (0 = sparsest).
+fn density_color(level: usize, levels: usize) -> Color {
+    let ramp = [
+        Color::Blue,
+        Color::Cyan,
+        Color::Green,
+        Color::Yellow,
+        Color::LightYellow,
+        Color::LightRed,
+        Color::Red,
+        Color::White,
+    ];
+    let idx = if levels <= 1 {
+        ramp.len() - 1
+    } else {
+        level * (ramp.len() - 1) / (levels - 1)
+    };
+    ramp[idx.min(ramp.len() - 1)]
+}
+
+/// Stable colour per relation type so edges of the same kind share a colour.
+fn relation_color(relation: &str) -> Color {
+    let palette = [
+        Color::Blue,
+        Color::Green,
+        Color::Yellow,
+        Color::Magenta,
+        Color::Cyan,
+        Color::Red,
+        Color::LightBlue,
+        Color::LightGreen,
+    ];
+    let sum: usize = relation.bytes().map(|b| b as usize).sum();
+    palette[sum % palette.len()]
+}
+
+#[cfg(test)]
+mod repro {
+    use super::*;
+    use crate::db::{ROCKS_DB_PATH, connect_read_optimized};
+    use crate::tui::app::{App, Screen};
+    use crate::tui::explorer::Dir;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    #[ignore = "real DB repro"]
+    fn repro_first_click() {
+        let db = connect_read_optimized(ROCKS_DB_PATH).unwrap();
+        let mut app = App::new(crate::db::GraphRepository::new(db));
+        app.screen = Screen::Explorer;
+        app.explorer.seed(&app.repo, "/c/en/dog");
+        eprintln!("seeded: {} nodes", app.explorer.ws.node_count());
+        app.explorer.expand_selected(&app.repo, Dir::Both);
+        let mut guard = 0;
+        while app.explorer.ws.node_count() <= 700 && guard < 60 {
+            app.explorer.ws.select_next();
+            app.explorer.expand_selected(&app.repo, Dir::Both);
+            guard += 1;
+            eprintln!("expand {guard}: {} nodes", app.explorer.ws.node_count());
+        }
+        eprintln!(
+            "grown: {} nodes, {} edges",
+            app.explorer.ws.node_count(),
+            app.explorer.ws.edge_count()
+        );
+        let mut terminal = Terminal::new(TestBackend::new(180, 50)).unwrap();
+        for i in 0..20 {
+            app.explorer.layout_tick();
+            terminal.draw(|f| render(f, &app)).unwrap();
+            eprintln!("frame {i} ok");
+        }
+        eprintln!("done");
+    }
+}
