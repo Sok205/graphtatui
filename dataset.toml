@@ -1,0 +1,23 @@
+# Default dataset config — used when you run graphtatui with no --config flag.
+# Points at the bundled demo so `graphtatui import` / `graphtatui tui` work out
+# of the box. Copy this file and edit the paths/columns for your own dataset.
+
+name = "demo"
+db_path = "./data/demo-rocksdb"
+
+[input]
+path = "examples/demo.tsv"
+delimiter = "\t"
+has_header = true
+
+[columns]
+source = "node1"
+relation = "relation"
+target = "node2"
+source_label = "node1;label"
+target_label = "node2;label"
+
+[viz.relation_colors]
+"/r/IsA" = "green"
+"/r/RelatedTo" = "cyan"
+"/r/PartOf" = "yellow"
