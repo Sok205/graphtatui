@@ -5,8 +5,10 @@
 
 use crate::db;
 use crate::db::{
-    CF_DEGREES, CF_NODES, CF_PREDECESSORS, CF_RELATION_INDEX, CF_SUCCESSORS, GraphRepository,
+    CF_DEGREES, CF_METADATA, CF_NODES, CF_PREDECESSORS, CF_RELATION_INDEX, CF_SUCCESSORS,
+    CF_TRIPLES, GraphRepository,
 };
+use crate::error::GraphError;
 use crate::models::{
     DIRECTION_INCOMING, DIRECTION_OUTGOING, Edge, KEY_SEPARATOR, NodeDegree, NodeId, Triple,
     TripleId,
@@ -99,11 +101,11 @@ impl std::convert::TryFrom<&str> for Query {
 pub fn find_successors(
     repo: &GraphRepository,
     node_id: &str,
-) -> Result<Vec<Edge>, Box<dyn std::error::Error>> {
+) -> Result<Vec<Edge>, GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_SUCCESSORS)
-        .ok_or("successors column family not found")?;
+        .ok_or(GraphError::MissingColumnFamily(CF_SUCCESSORS))?;
 
     let mut prefix_bytes: Vec<u8> = node_id.as_bytes().to_vec();
     prefix_bytes.push(KEY_SEPARATOR);
@@ -130,20 +132,20 @@ pub fn find_successors(
 pub fn count_successors(
     repo: &GraphRepository,
     node_id: &str,
-) -> Result<u64, Box<dyn std::error::Error>> {
+) -> Result<u64, GraphError> {
     let successors: Vec<Edge> = find_successors(repo, node_id)?;
     let count: usize = successors.len();
-    Ok(count.try_into().unwrap())
+    Ok(count as u64)
 }
 
 pub fn find_predecessors(
     repo: &GraphRepository,
     node_id: &str,
-) -> Result<Vec<Edge>, Box<dyn std::error::Error>> {
+) -> Result<Vec<Edge>, GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_PREDECESSORS)
-        .ok_or("predecessors column family not found")?;
+        .ok_or(GraphError::MissingColumnFamily(CF_PREDECESSORS))?;
 
     let mut prefix_bytes: Vec<u8> = node_id.as_bytes().to_vec();
     prefix_bytes.push(KEY_SEPARATOR);
@@ -170,16 +172,16 @@ pub fn find_predecessors(
 pub fn count_predecessors(
     repo: &GraphRepository,
     node_id: &str,
-) -> Result<u64, Box<dyn std::error::Error>> {
+) -> Result<u64, GraphError> {
     let predecessors: Vec<Edge> = find_predecessors(repo, node_id)?;
     let count: usize = predecessors.len();
-    Ok(count.try_into().unwrap())
+    Ok(count as u64)
 }
 
 pub fn find_neighbors(
     repo: &GraphRepository,
     node_id: &str,
-) -> Result<Vec<Edge>, Box<dyn std::error::Error>> {
+) -> Result<Vec<Edge>, GraphError> {
     let successors = find_successors(repo, node_id)?;
     let predecessors = find_predecessors(repo, node_id)?;
 
@@ -198,16 +200,16 @@ pub fn find_neighbors(
 pub fn count_neighbors(
     repo: &GraphRepository,
     node_id: &str,
-) -> Result<u64, Box<dyn std::error::Error>> {
+) -> Result<u64, GraphError> {
     let neighbors: Vec<Edge> = find_neighbors(repo, node_id)?;
     let neighbors_count: usize = neighbors.len();
-    Ok(neighbors_count.try_into().unwrap())
+    Ok(neighbors_count as u64)
 }
 
 pub fn find_grandchildren(
     repo: &GraphRepository,
     node_id: &str,
-) -> Result<Vec<Edge>, Box<dyn std::error::Error>> {
+) -> Result<Vec<Edge>, GraphError> {
     let dir_successors = find_successors(repo, node_id)?;
     let mut seen_targets = std::collections::HashMap::new();
 
@@ -225,7 +227,7 @@ pub fn find_grandchildren(
 pub fn find_grandparents(
     repo: &GraphRepository,
     node_id: &str,
-) -> Result<Vec<Edge>, Box<dyn std::error::Error>> {
+) -> Result<Vec<Edge>, GraphError> {
     let dir_predecessors = find_predecessors(repo, node_id)?;
     let mut seen_targets = std::collections::HashMap::new();
 
@@ -240,23 +242,23 @@ pub fn find_grandparents(
     Ok(seen_targets.into_values().collect())
 }
 
-pub fn count_nodes(repo: &GraphRepository) -> Result<u64, Box<dyn std::error::Error>> {
+pub fn count_nodes(repo: &GraphRepository) -> Result<u64, GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(db::CF_METADATA)
-        .ok_or("cf not found")?;
+        .ok_or(GraphError::MissingColumnFamily(CF_METADATA))?;
     let key: Vec<u8> = repo
         .db_handle()
         .get_cf(cf, b"total_nodes")?
-        .ok_or("not found")?;
+        .ok_or(GraphError::NotFound("total_nodes".into()))?;
     let value: u64 = bincode::deserialize(&key)?;
     Ok(value)
 }
-pub fn count_no_successors(repo: &GraphRepository) -> Result<u64, Box<dyn std::error::Error>> {
+pub fn count_no_successors(repo: &GraphRepository) -> Result<u64, GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_DEGREES)
-        .ok_or("nodes degrees family not found")?;
+        .ok_or(GraphError::MissingColumnFamily(CF_DEGREES))?;
 
     let iter = repo
         .db_handle()
@@ -273,11 +275,11 @@ pub fn count_no_successors(repo: &GraphRepository) -> Result<u64, Box<dyn std::e
     Ok(count)
 }
 
-pub fn count_no_predecessors(repo: &GraphRepository) -> Result<u64, Box<dyn std::error::Error>> {
+pub fn count_no_predecessors(repo: &GraphRepository) -> Result<u64, GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_DEGREES)
-        .ok_or("nodes degrees family not found")?;
+        .ok_or(GraphError::MissingColumnFamily(CF_DEGREES))?;
 
     let iter = repo
         .db_handle()
@@ -294,11 +296,11 @@ pub fn count_no_predecessors(repo: &GraphRepository) -> Result<u64, Box<dyn std:
     Ok(count)
 }
 
-pub fn most_neighbors(repo: &GraphRepository) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+pub fn most_neighbors(repo: &GraphRepository) -> Result<Vec<String>, GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_DEGREES)
-        .ok_or("nodes degrees family not found")?;
+        .ok_or(GraphError::MissingColumnFamily(CF_DEGREES))?;
 
     let iter = repo
         .db_handle()
@@ -331,11 +333,11 @@ pub fn most_neighbors(repo: &GraphRepository) -> Result<Vec<String>, Box<dyn std
     Ok(nodes)
 }
 
-pub fn count_single_neighbor(repo: &GraphRepository) -> Result<u64, Box<dyn std::error::Error>> {
+pub fn count_single_neighbor(repo: &GraphRepository) -> Result<u64, GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_DEGREES)
-        .ok_or("nodes degrees family not found")?;
+        .ok_or(GraphError::MissingColumnFamily(CF_DEGREES))?;
 
     let iter = repo
         .db_handle()
@@ -357,9 +359,9 @@ pub fn rename(
     old_node_id: &str,
     new_node_id: &str,
     new_node_label: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), GraphError> {
     let db = repo.db_handle();
-    let cf_nodes = db.cf_handle(CF_NODES).ok_or("nodes cf not found")?;
+    let cf_nodes = db.cf_handle(CF_NODES).ok_or(GraphError::MissingColumnFamily(CF_NODES))?;
 
     if old_node_id == new_node_id {
         db.put_cf(
@@ -371,20 +373,22 @@ pub fn rename(
     }
 
     if db.get_cf(cf_nodes, new_node_id.as_bytes())?.is_some() {
-        return Err(format!("new_node_id '{}' already exists", new_node_id).into());
+        return Err(GraphError::Conflict(format!(
+            "new_node_id '{new_node_id}' already exists"
+        )));
     }
 
     let cf_successors = db
         .cf_handle(CF_SUCCESSORS)
-        .ok_or("successors cf not found")?;
+        .ok_or(GraphError::MissingColumnFamily(CF_SUCCESSORS))?;
     let cf_predecessors = db
         .cf_handle(CF_PREDECESSORS)
-        .ok_or("predecessors cf not found")?;
-    let cf_triples = db.cf_handle(db::CF_TRIPLES).ok_or("triples cf not found")?;
+        .ok_or(GraphError::MissingColumnFamily(CF_PREDECESSORS))?;
+    let cf_triples = db.cf_handle(db::CF_TRIPLES).ok_or(GraphError::MissingColumnFamily(CF_TRIPLES))?;
     let cf_relation_index = db
         .cf_handle(CF_RELATION_INDEX)
-        .ok_or("relation index cf not found")?;
-    let cf_degrees = db.cf_handle(CF_DEGREES).ok_or("degrees cf not found")?;
+        .ok_or(GraphError::MissingColumnFamily(CF_RELATION_INDEX))?;
+    let cf_degrees = db.cf_handle(CF_DEGREES).ok_or(GraphError::MissingColumnFamily(CF_DEGREES))?;
 
     let mut prefix: Vec<u8> = old_node_id.as_bytes().to_vec();
     prefix.push(KEY_SEPARATOR);
@@ -555,11 +559,11 @@ pub fn rename(
 pub fn find_similar(
     repo: &GraphRepository,
     node_id: &str,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+) -> Result<Vec<String>, GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_RELATION_INDEX)
-        .ok_or("relation index column family not found")?;
+        .ok_or(GraphError::MissingColumnFamily(CF_RELATION_INDEX))?;
 
     let mut prefix_bytes: Vec<u8> = node_id.as_bytes().to_vec();
     prefix_bytes.push(KEY_SEPARATOR);
@@ -608,8 +612,6 @@ pub fn find_similar(
 
                 seen.insert(similar_node);
             }
-        } else {
-            println!("  (no separator found) | key bytes: {:?}", key);
         }
     }
 
@@ -620,7 +622,7 @@ pub fn check_relation(
     repo: &GraphRepository,
     node_id1: &str,
     node_id2: &str,
-) -> Result<Option<Vec<String>>, Box<dyn std::error::Error>> {
+) -> Result<Option<Vec<String>>, GraphError> {
     if node_id1 == node_id2 {
         return Ok(Some(vec![node_id1.to_string()]));
     }
@@ -660,7 +662,7 @@ pub fn check_relation(
     let expand = |queue: &mut VecDeque<String>,
                       visited: &mut HashMap<String, Option<String>>,
                       other: &HashMap<String, Option<String>>|
-     -> Result<Option<String>, Box<dyn std::error::Error>> {
+     -> Result<Option<String>, GraphError> {
         let layer_size = queue.len();
         for _ in 0..layer_size {
             let current = match queue.pop_front() {
@@ -702,11 +704,11 @@ pub fn neighbors_by_relation(
     repo: &GraphRepository,
     node_id: &str,
     relation: &str,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+) -> Result<Vec<String>, GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_RELATION_INDEX)
-        .ok_or("relation index cf not found")?;
+        .ok_or(GraphError::MissingColumnFamily(CF_RELATION_INDEX))?;
 
     let mut prefix = node_id.as_bytes().to_vec();
     prefix.push(KEY_SEPARATOR);
@@ -739,7 +741,7 @@ pub fn neighbors_by_relation_dir(
     node_id: &str,
     relation: &str,
     outgoing: bool,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+) -> Result<Vec<String>, GraphError> {
     collect_neighbors_by_relation_dir(repo, node_id, relation, outgoing, None)
 }
 
@@ -752,7 +754,7 @@ pub fn sample_neighbors_by_relation_dir(
     relation: &str,
     outgoing: bool,
     limit: usize,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+) -> Result<Vec<String>, GraphError> {
     collect_neighbors_by_relation_dir(repo, node_id, relation, outgoing, Some(limit))
 }
 
@@ -762,11 +764,11 @@ fn collect_neighbors_by_relation_dir(
     relation: &str,
     outgoing: bool,
     limit: Option<usize>,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+) -> Result<Vec<String>, GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_RELATION_INDEX)
-        .ok_or("relation index cf not found")?;
+        .ok_or(GraphError::MissingColumnFamily(CF_RELATION_INDEX))?;
 
     let mut prefix = node_id.as_bytes().to_vec();
     prefix.push(KEY_SEPARATOR);
@@ -809,7 +811,7 @@ pub fn traverse(
     node_id: &str,
     relation: &str,
     distance: u64,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+) -> Result<Vec<String>, GraphError> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut frontier: Vec<String> = vec![node_id.to_string()];
     seen.insert(node_id.to_string());
@@ -835,11 +837,11 @@ pub fn traverse(
 pub fn debug_list_nodes(
     repo: &GraphRepository,
     limit: usize,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_NODES)
-        .ok_or("nodes column family not found")?;
+        .ok_or(GraphError::MissingColumnFamily(CF_NODES))?;
 
     let iter = repo
         .db_handle()
@@ -858,11 +860,11 @@ pub fn debug_list_nodes(
 pub fn debug_successors_keys(
     repo: &GraphRepository,
     limit: usize,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_SUCCESSORS)
-        .ok_or("successors column family not found")?;
+        .ok_or(GraphError::MissingColumnFamily(CF_SUCCESSORS))?;
 
     let iter = repo
         .db_handle()
@@ -889,11 +891,11 @@ pub fn debug_successors_keys(
 /// finder. One full scan; labels fall back to the id when empty.
 pub fn load_all_nodes(
     repo: &GraphRepository,
-) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+) -> Result<Vec<(String, String)>, GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_NODES)
-        .ok_or("nodes column family not found")?;
+        .ok_or(GraphError::MissingColumnFamily(CF_NODES))?;
     let iter = repo
         .db_handle()
         .iterator_cf(cf, rocksdb::IteratorMode::Start);
@@ -941,7 +943,7 @@ pub struct RelationCounts {
 pub fn relation_breakdown(
     repo: &GraphRepository,
     node_id: &str,
-) -> Result<Vec<RelationCounts>, Box<dyn std::error::Error>> {
+) -> Result<Vec<RelationCounts>, GraphError> {
     let out = distinct_targets_by_relation(repo, CF_SUCCESSORS, node_id)?;
     let inc = distinct_targets_by_relation(repo, CF_PREDECESSORS, node_id)?;
 
@@ -966,11 +968,11 @@ fn distinct_targets_by_relation(
     repo: &GraphRepository,
     cf_name: &str,
     node_id: &str,
-) -> Result<HashMap<String, HashSet<String>>, Box<dyn std::error::Error>> {
+) -> Result<HashMap<String, HashSet<String>>, GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(cf_name)
-        .ok_or("adjacency column family not found")?;
+        .ok_or(GraphError::MissingColumnFamily("adjacency"))?;
 
     let mut prefix_bytes: Vec<u8> = node_id.as_bytes().to_vec();
     prefix_bytes.push(KEY_SEPARATOR);

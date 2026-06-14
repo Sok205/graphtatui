@@ -1,6 +1,7 @@
 mod cli;
 mod config;
 mod db;
+mod error;
 mod import;
 mod ingest;
 mod models;

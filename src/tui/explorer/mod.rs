@@ -443,7 +443,7 @@ impl Explorer {
         };
         let tid = aggregate::member_edge_tid(&source.0, relation, &target.0);
         self.ws.add_edge(EdgeView {
-            triple_id: TripleId(tid),
+            triple_id: TripleId::synthetic(tid),
             source,
             target,
             relation: relation.to_string(),
@@ -504,7 +504,7 @@ impl Explorer {
             };
             let tid = aggregate::super_edge_tid(&sid);
             self.ws.add_edge(EdgeView {
-                triple_id: TripleId(tid),
+                triple_id: TripleId::synthetic(tid),
                 source,
                 target,
                 relation: relation.to_string(),

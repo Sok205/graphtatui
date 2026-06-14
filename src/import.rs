@@ -1,5 +1,6 @@
 use crate::config::DatasetConfig;
 use crate::db;
+use crate::error::{GraphError, Result};
 use crate::ingest::Resolver;
 use crate::models::{
     DIRECTION_INCOMING, DIRECTION_OUTGOING, Edge, KEY_SEPARATOR, NodeDegree, NodeId, RawTriple,
@@ -82,7 +83,7 @@ fn update_label(label_map: &mut HashMap<String, String>, id: &str, label: Option
         }
 }
 
-pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats, Box<dyn std::error::Error>> {
+pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats> {
     let path = Path::new(&cfg.input.path);
     let mut reader = ReaderBuilder::new()
         .delimiter(cfg.delimiter_byte()?)
@@ -97,6 +98,18 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats, Box<dyn 
         None
     };
     let resolver = Resolver::new(cfg, header.as_ref())?;
+
+    // Resolve every column-family handle once, up front, rather than per row.
+    // A missing family means a corrupt/outdated store — fail cleanly instead of
+    // panicking mid-import.
+    let cf = |name: &'static str| db.cf_handle(name).ok_or(GraphError::MissingColumnFamily(name));
+    let cf_triples = cf(db::CF_TRIPLES)?;
+    let cf_successors = cf(db::CF_SUCCESSORS)?;
+    let cf_predecessors = cf(db::CF_PREDECESSORS)?;
+    let cf_relation_index = cf(db::CF_RELATION_INDEX)?;
+    let cf_degrees = cf(db::CF_DEGREES)?;
+    let cf_nodes = cf(db::CF_NODES)?;
+    let cf_metadata = cf(db::CF_METADATA)?;
 
     let mut batch = WriteBatch::default();
     let mut label_map: HashMap<String, String> = HashMap::default();
@@ -148,7 +161,9 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats, Box<dyn 
             v.hash(&mut hasher);
         }
         let hash = hasher.finish();
-        let triple_id = TripleId(hash);
+        // Real ids clear the synthetic top bit so the explorer's synthetic
+        // super-node edge ids can never collide with a real triple id.
+        let triple_id = TripleId::real(hash);
 
         let source_id = NodeId(raw.source.clone());
         let target_id = NodeId(raw.target.clone());
@@ -178,12 +193,10 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats, Box<dyn 
             relation: raw.relation.clone(),
         };
 
-        let cf_triples = db.cf_handle(db::CF_TRIPLES).unwrap();
         let key = bincode::serialize(&triple.id)?;
         let value = bincode::serialize(&triple)?;
         batch.put_cf(cf_triples, key, value);
 
-        let cf_successors = db.cf_handle(db::CF_SUCCESSORS).unwrap();
         let mut key = Vec::new();
         key.extend_from_slice(source_id.0.as_bytes());
         key.push(KEY_SEPARATOR);
@@ -191,7 +204,6 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats, Box<dyn 
         let value = bincode::serialize(&edge_source_target)?;
         batch.put_cf(cf_successors, key, value);
 
-        let cf_predecessors = db.cf_handle(db::CF_PREDECESSORS).unwrap();
         let mut key = Vec::new();
         key.extend_from_slice(target_id.0.as_bytes());
         key.push(KEY_SEPARATOR);
@@ -209,7 +221,6 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats, Box<dyn 
             .insert(raw.source.clone());
 
         // source -> target direction
-        let cf_relation_index = db.cf_handle(db::CF_RELATION_INDEX).unwrap();
         let mut key = Vec::new();
         key.extend_from_slice(source_id.0.as_bytes());
         key.push(KEY_SEPARATOR);
@@ -244,7 +255,6 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats, Box<dyn 
         }
     }
 
-    let cf_degrees = db.cf_handle(db::CF_DEGREES).unwrap();
     let all_nodes: HashSet<&String> = successor_map.keys().chain(predecessor_map.keys()).collect();
     for node_id in all_nodes {
         let empty = HashSet::new();
@@ -262,13 +272,11 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats, Box<dyn 
     }
 
     for (node_id, label) in label_map.iter() {
-        let cf_nodes = db.cf_handle(db::CF_NODES).unwrap();
         let key = node_id.as_bytes();
         let value = bincode::serialize(&label)?;
         batch.put_cf(cf_nodes, key, value);
     }
 
-    let cf_metadata = db.cf_handle(db::CF_METADATA).unwrap();
     let key = b"total_nodes";
     let value = bincode::serialize(&(label_map.len() as u64))?;
     batch.put_cf(cf_metadata, key, value);

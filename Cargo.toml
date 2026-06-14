@@ -20,6 +20,7 @@ ratatui = "0.29"
 crossterm = "0.28"
 colorous = "1"
 nucleo-matcher = "0.3"
+thiserror = "2"
 
 [profile.release]
 lto = "thin"
