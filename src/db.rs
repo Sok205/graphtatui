@@ -1,4 +1,4 @@
-use rocksdb::{ColumnFamilyDescriptor, DB, Options};
+use rocksdb::{ColumnFamilyDescriptor, DB, MergeOperands, Options};
 use std::sync::Arc;
 
 /// Default store path, used only by the ignored real-DB smoke/repro tests; live
@@ -30,9 +30,47 @@ fn create_cf_descriptors() -> Vec<ColumnFamilyDescriptor> {
         .map(|name| {
             let mut cf_opts = Options::default();
             cf_opts.prepare_for_bulk_load();
+            // `nodes` stores `id -> label`. A merge operator lets import write
+            // labels with `merge_cf` (no in-RAM label map), keeping the shortest
+            // non-empty label seen — the canonical "shortest label wins" rule.
+            if *name == CF_NODES {
+                cf_opts.set_merge_operator_associative("shortest_label", shortest_label_merge);
+            }
             ColumnFamilyDescriptor::new(*name, cf_opts)
         })
         .collect()
+}
+
+/// Associative merge for the `nodes` CF: collapse the existing value and all
+/// queued operands (each a bincode-encoded `String` label) to the shortest
+/// non-empty one. An all-empty set stays `""` so the node id still gets a row
+/// (the explorer enumerates nodes from this CF).
+fn shortest_label_merge(
+    _key: &[u8],
+    existing: Option<&[u8]>,
+    operands: &MergeOperands,
+) -> Option<Vec<u8>> {
+    let mut best: Option<String> = existing.and_then(|b| bincode::deserialize::<String>(b).ok());
+    for op in operands.iter() {
+        if let Ok(cand) = bincode::deserialize::<String>(op) {
+            best = Some(pick_shorter_label(best, cand));
+        }
+    }
+    bincode::serialize(&best.unwrap_or_default()).ok()
+}
+
+/// Keep the shorter non-empty label, mirroring import's `update_label` rule.
+fn pick_shorter_label(current: Option<String>, candidate: String) -> String {
+    match current {
+        None => candidate,
+        Some(cur) => {
+            if !candidate.is_empty() && (cur.is_empty() || candidate.len() < cur.len()) {
+                candidate
+            } else {
+                cur
+            }
+        }
+    }
 }
 
 pub fn connect_to_db(path: &str) -> Result<DB, rocksdb::Error> {
@@ -71,5 +109,29 @@ impl GraphRepository {
     /// Accessor for the underlying database handle.
     pub fn db_handle(&self) -> &DB {
         &self.db
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_shorter_label;
+
+    #[test]
+    fn shortest_non_empty_label_wins() {
+        // First value sticks (even empty, so the node id gets a row).
+        assert_eq!(pick_shorter_label(None, "".into()), "");
+        // A non-empty label replaces an empty one.
+        assert_eq!(pick_shorter_label(Some("".into()), "cat".into()), "cat");
+        // The shorter non-empty label wins.
+        assert_eq!(
+            pick_shorter_label(Some("kitten".into()), "cat".into()),
+            "cat"
+        );
+        assert_eq!(
+            pick_shorter_label(Some("cat".into()), "kitten".into()),
+            "cat"
+        );
+        // An empty candidate never displaces a real label.
+        assert_eq!(pick_shorter_label(Some("cat".into()), "".into()), "cat");
     }
 }

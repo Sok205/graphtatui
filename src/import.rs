@@ -9,8 +9,9 @@ use crate::models::{
 use crate::ntriples::{self, Parsed};
 use csv::ReaderBuilder;
 use rocksdb::{DB, WriteBatch, WriteOptions};
+use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io::BufRead;
 use std::path::Path;
@@ -54,8 +55,10 @@ impl ImportStats {
         println!("Throughput:        {:.0} rows/s", rows_per_sec);
         println!("Batches written:   {}", self.batches_written);
         println!("Unique nodes:      {}", self.unique_nodes);
-        println!("Peak label_map:    {} entries", self.peak_label_map_len);
-        println!("Peak degree_map:   {} entries", self.peak_degree_map_len);
+        println!(
+            "Peak 1-node nbrs:  {} (streaming degree pass)",
+            self.peak_degree_map_len
+        );
     }
 }
 
@@ -70,21 +73,6 @@ pub fn compact_all_cfs(db: &DB, stats: &mut ImportStats) {
         }
     }
     stats.compact_time = start.elapsed();
-}
-
-/// Keep the shortest non-empty label seen for a node, matching the canonical
-/// "shortest label wins" rule. With no label column, the id stays its own label.
-fn update_label(label_map: &mut HashMap<String, String>, id: &str, label: Option<&str>) {
-    if id.is_empty() {
-        return;
-    }
-    let entry = label_map.entry(id.to_string()).or_default();
-    if let Some(label) = label
-        && !label.is_empty()
-        && (entry.is_empty() || label.len() < entry.len())
-    {
-        *entry = label.to_string();
-    }
 }
 
 pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats> {
@@ -152,10 +140,11 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats> {
     let cf_nodes = cf(db::CF_NODES)?;
     let cf_metadata = cf(db::CF_METADATA)?;
 
+    // Streaming import: no in-RAM adjacency or label maps. Edges and labels are
+    // written straight through (labels via the `nodes` CF merge operator); node
+    // degrees are computed afterward by a bounded-memory merge-join over the
+    // sorted adjacency CFs (see `compute_degrees`).
     let mut batch = WriteBatch::default();
-    let mut label_map: HashMap<String, String> = HashMap::default();
-    let mut successor_map: HashMap<String, HashSet<String>> = HashMap::default();
-    let mut predecessor_map: HashMap<String, HashSet<String>> = HashMap::default();
     let mut row_counter = 0;
 
     let mut write_opts = WriteOptions::default();
@@ -179,12 +168,8 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats> {
             let elapsed = start.elapsed().as_secs_f64();
             let rps = stats.rows_parsed as f64 / elapsed.max(1e-9);
             println!(
-                "[{:>7.1}s] rows={} rps={:.0} labels={} degrees={}",
-                elapsed,
-                stats.rows_parsed,
-                rps,
-                label_map.len(),
-                successor_map.len()
+                "[{:>7.1}s] rows={} rps={:.0}",
+                elapsed, stats.rows_parsed, rps
             );
         }
 
@@ -246,15 +231,6 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats> {
         let value = bincode::serialize(&edge_target_source)?;
         batch.put_cf(cf_predecessors, key, value);
 
-        successor_map
-            .entry(raw.source.clone())
-            .or_default()
-            .insert(raw.target.clone());
-        predecessor_map
-            .entry(raw.target.clone())
-            .or_default()
-            .insert(raw.source.clone());
-
         // source -> target direction
         let mut key = Vec::new();
         key.extend_from_slice(source_id.0.as_bytes());
@@ -274,13 +250,22 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats> {
         let value = bincode::serialize(&DIRECTION_INCOMING)?;
         batch.put_cf(cf_relation_index, key, value);
 
-        update_label(&mut label_map, &raw.source, raw.source_label.as_deref());
-        update_label(&mut label_map, &raw.target, raw.target_label.as_deref());
+        // Labels stream straight into the `nodes` CF via its merge operator
+        // (shortest non-empty wins). Merge for both endpoints every row — even an
+        // empty label creates the id's row so the explorer can enumerate it.
+        batch.merge_cf(
+            cf_nodes,
+            source_id.0.as_bytes(),
+            bincode::serialize(&raw.source_label.clone().unwrap_or_default())?,
+        );
+        batch.merge_cf(
+            cf_nodes,
+            target_id.0.as_bytes(),
+            bincode::serialize(&raw.target_label.clone().unwrap_or_default())?,
+        );
 
         row_counter += 1;
         if row_counter % BATCH_SIZE == 0 {
-            stats.peak_label_map_len = stats.peak_label_map_len.max(label_map.len());
-            stats.peak_degree_map_len = stats.peak_degree_map_len.max(successor_map.len());
             let w = Instant::now();
             db.write_opt(batch, &write_opts)?;
             stats.write_time += w.elapsed();
@@ -290,44 +275,162 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats> {
         }
     }
 
-    let all_nodes: HashSet<&String> = successor_map.keys().chain(predecessor_map.keys()).collect();
-    for node_id in all_nodes {
-        let empty = HashSet::new();
-        let succs = successor_map.get(node_id).unwrap_or(&empty);
-        let preds = predecessor_map.get(node_id).unwrap_or(&empty);
-        let unique_neighbor_count = succs.union(preds).count() as u32;
-        let degree = NodeDegree {
-            successor_count: successor_map.get(node_id).map_or(0, |s| s.len() as u32),
-            predecessor_count: predecessor_map.get(node_id).map_or(0, |s| s.len() as u32),
-            unique_neighbor_count,
-        };
-
-        let value = bincode::serialize(&degree)?;
-        batch.put_cf(cf_degrees, node_id.as_bytes(), value);
-    }
-
-    for (node_id, label) in label_map.iter() {
-        let key = node_id.as_bytes();
-        let value = bincode::serialize(&label)?;
-        batch.put_cf(cf_nodes, key, value);
-    }
-
-    let key = b"total_nodes";
-    let value = bincode::serialize(&(label_map.len() as u64))?;
-    batch.put_cf(cf_metadata, key, value);
-
+    // Flush the final edge/label batch so the degree pass can read every edge.
     let w = Instant::now();
     db.write_opt(batch, &write_opts)?;
     stats.write_time += w.elapsed();
     stats.batches_written += 1;
     db.flush()?;
 
-    stats.peak_label_map_len = stats.peak_label_map_len.max(label_map.len());
-    stats.peak_degree_map_len = stats.peak_degree_map_len.max(successor_map.len());
-    stats.unique_nodes = label_map.len() as u64;
+    // Degree pass: a merge-join over the sorted `successors`/`predecessors` CFs.
+    // Each yields nodes in key order, so we walk both in lockstep and, for each
+    // node, hold only that one node's neighbour sets — O(max single-node degree)
+    // memory instead of O(edges).
+    let (node_count, peak) = compute_degrees(
+        db,
+        cf_successors,
+        cf_predecessors,
+        cf_degrees,
+        &write_opts,
+        &mut stats,
+    )?;
+
+    let mut meta = WriteBatch::default();
+    meta.put_cf(
+        cf_metadata,
+        b"total_nodes",
+        bincode::serialize(&node_count)?,
+    );
+    db.write_opt(meta, &write_opts)?;
+    db.flush()?;
+
+    stats.peak_label_map_len = 0; // labels stream through the merge operator now
+    stats.peak_degree_map_len = peak; // max neighbours held for a single node
+    stats.unique_nodes = node_count;
     stats.total_elapsed = start.elapsed();
 
     Ok(stats)
+}
+
+/// Stream `(node, distinct-targets)` groups from an adjacency CF in key order.
+/// Each adjacency key is `node_id \0 triple_id`, so entries for one node form a
+/// contiguous run; this buffers a one-item lookahead and collects each run's
+/// distinct edge targets.
+/// A raw key/value pair as yielded by a RocksDB iterator.
+type KvPair = (Box<[u8]>, Box<[u8]>);
+
+struct NodeGroups<'a> {
+    iter: rocksdb::DBIteratorWithThreadMode<'a, DB>,
+    next: Option<KvPair>,
+}
+
+impl<'a> NodeGroups<'a> {
+    fn new(db: &'a DB, cf: &impl rocksdb::AsColumnFamilyRef) -> Result<Self> {
+        let mut iter = db.iterator_cf(cf, rocksdb::IteratorMode::Start);
+        let next = iter.next().transpose()?;
+        Ok(NodeGroups { iter, next })
+    }
+
+    /// The next node and its distinct neighbour set, in ascending node order.
+    fn next_group(&mut self) -> Result<Option<(Vec<u8>, HashSet<String>)>> {
+        let node = match &self.next {
+            Some((k, _)) => node_prefix(k).to_vec(),
+            None => return Ok(None),
+        };
+        let mut targets = HashSet::new();
+        while self
+            .next
+            .as_ref()
+            .is_some_and(|(k, _)| node_prefix(k) == node.as_slice())
+        {
+            let (_, v) = self.next.take().unwrap();
+            let edge: Edge = bincode::deserialize(&v)?;
+            targets.insert(edge.target.0);
+            self.next = self.iter.next().transpose()?;
+        }
+        Ok(Some((node, targets)))
+    }
+}
+
+/// The node-id portion of an adjacency key (everything before the first
+/// `KEY_SEPARATOR`).
+fn node_prefix(key: &[u8]) -> &[u8] {
+    match key.iter().position(|&b| b == KEY_SEPARATOR) {
+        Some(p) => &key[..p],
+        None => key,
+    }
+}
+
+/// Merge-join the two adjacency CFs into per-node degrees, writing `CF_DEGREES`
+/// in batches. Returns `(distinct_node_count, peak_single_node_neighbours)`.
+fn compute_degrees(
+    db: &DB,
+    cf_successors: &impl rocksdb::AsColumnFamilyRef,
+    cf_predecessors: &impl rocksdb::AsColumnFamilyRef,
+    cf_degrees: &impl rocksdb::AsColumnFamilyRef,
+    write_opts: &WriteOptions,
+    stats: &mut ImportStats,
+) -> Result<(u64, usize)> {
+    let mut succ = NodeGroups::new(db, cf_successors)?;
+    let mut pred = NodeGroups::new(db, cf_predecessors)?;
+    let mut s = succ.next_group()?;
+    let mut p = pred.next_group()?;
+
+    let mut node_count = 0u64;
+    let mut peak = 0usize;
+    let mut batch = WriteBatch::default();
+    let empty = HashSet::new();
+
+    loop {
+        // Decide which node to emit next: the smaller key, or both when equal.
+        let order = match (&s, &p) {
+            (None, None) => break,
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (Some((sn, _)), Some((pn, _))) => sn.cmp(pn),
+        };
+        let (node, succ_set, pred_set) = match order {
+            Ordering::Less => {
+                let (n, set) = s.take().unwrap();
+                s = succ.next_group()?;
+                (n, set, empty.clone())
+            }
+            Ordering::Greater => {
+                let (n, set) = p.take().unwrap();
+                p = pred.next_group()?;
+                (n, empty.clone(), set)
+            }
+            Ordering::Equal => {
+                let (n, ss) = s.take().unwrap();
+                let (_, ps) = p.take().unwrap();
+                s = succ.next_group()?;
+                p = pred.next_group()?;
+                (n, ss, ps)
+            }
+        };
+
+        peak = peak.max(succ_set.len() + pred_set.len());
+        let degree = NodeDegree {
+            successor_count: succ_set.len() as u32,
+            predecessor_count: pred_set.len() as u32,
+            unique_neighbor_count: succ_set.union(&pred_set).count() as u32,
+        };
+        batch.put_cf(cf_degrees, &node, bincode::serialize(&degree)?);
+        node_count += 1;
+
+        if node_count.is_multiple_of(BATCH_SIZE as u64) {
+            let w = Instant::now();
+            db.write_opt(std::mem::take(&mut batch), write_opts)?;
+            stats.write_time += w.elapsed();
+            stats.batches_written += 1;
+        }
+    }
+
+    let w = Instant::now();
+    db.write_opt(batch, write_opts)?;
+    stats.write_time += w.elapsed();
+    stats.batches_written += 1;
+    Ok((node_count, peak))
 }
 
 pub fn dir_size(path: &Path) -> u64 {
@@ -411,6 +514,93 @@ target_label="node2;label"
             }
         }
         (ok, err)
+    }
+
+    #[test]
+    fn streaming_import_computes_degrees_and_labels() {
+        use crate::db::{GraphRepository, connect_to_db};
+        use crate::queries;
+        use std::io::Write;
+
+        // a->b, a->c, b->c, d->a. Labels: a seen as "Alpha" then "Alphabet"
+        // (shortest wins → "Alpha"); c never labeled.
+        let dir = std::env::temp_dir().join(format!("gt-imp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tsv = dir.join("in.tsv");
+        let mut f = std::fs::File::create(&tsv).unwrap();
+        writeln!(f, "node1\trelation\tnode2\tnode1;label\tnode2;label").unwrap();
+        writeln!(f, "a\t/r/r\tb\tAlpha\tBravo").unwrap();
+        writeln!(f, "a\t/r/r\tc\tAlpha\t").unwrap();
+        writeln!(f, "b\t/r/r\tc\t\t").unwrap();
+        writeln!(f, "d\t/r/r\ta\tD\tAlphabet").unwrap();
+        drop(f);
+
+        let cfg: DatasetConfig = toml::from_str(&format!(
+            "name='t'\ndb_path='{}'\n[input]\npath='{}'\n[columns]\nsource=\"node1\"\nrelation=\"relation\"\ntarget=\"node2\"\nsource_label=\"node1;label\"\ntarget_label=\"node2;label\"\n",
+            dir.join("db").display(),
+            tsv.display()
+        ))
+        .unwrap();
+
+        let db = connect_to_db(dir.join("db").to_str().unwrap()).unwrap();
+        let stats = super::import_data(&db, &cfg).unwrap();
+        assert_eq!(stats.rows_parsed, 4);
+        assert_eq!(stats.unique_nodes, 4);
+
+        let repo = GraphRepository::new(db);
+        let deg = |n: &str| queries::get_degree(&repo, n).expect("degree row");
+
+        let a = deg("a");
+        assert_eq!(
+            (
+                a.successor_count,
+                a.predecessor_count,
+                a.unique_neighbor_count
+            ),
+            (2, 1, 3)
+        );
+        let b = deg("b");
+        assert_eq!(
+            (
+                b.successor_count,
+                b.predecessor_count,
+                b.unique_neighbor_count
+            ),
+            (1, 1, 2)
+        );
+        let c = deg("c");
+        assert_eq!(
+            (
+                c.successor_count,
+                c.predecessor_count,
+                c.unique_neighbor_count
+            ),
+            (0, 2, 2)
+        );
+        let d = deg("d");
+        assert_eq!(
+            (
+                d.successor_count,
+                d.predecessor_count,
+                d.unique_neighbor_count
+            ),
+            (1, 0, 1)
+        );
+
+        // Labels via the merge operator: shortest non-empty wins; unlabeled → None.
+        assert_eq!(
+            queries::get_node_label(&repo, "a").as_deref(),
+            Some("Alpha")
+        );
+        assert_eq!(
+            queries::get_node_label(&repo, "b").as_deref(),
+            Some("Bravo")
+        );
+        assert_eq!(queries::get_node_label(&repo, "c"), None);
+        assert_eq!(queries::count_nodes(&repo).unwrap(), 4);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
