@@ -5,6 +5,13 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Terminal-native graph explorer for arbitrary triple datasets"
 repository = "https://github.com/Sok205/graphtatui"
+homepage = "https://github.com/Sok205/graphtatui"
+readme = "README.md"
+keywords = ["graph", "tui", "rocksdb", "rdf", "knowledge-graph"]
+categories = ["command-line-utilities", "visualization", "database-implementations"]
+# Keep the published crate lean: imported stores and the generated demo GIF are
+# not part of the source distribution.
+exclude = ["data/", "docs/demo.gif", "Lab/", "graph_db_lab/", "*.sh"]
 
 # Lets users install a prebuilt binary with `cargo binstall graphtatui`
 # (no RocksDB/C++ toolchain build) once a tagged GitHub release exists, built by
