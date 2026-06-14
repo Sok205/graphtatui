@@ -1,4 +1,4 @@
-use crate::config::DatasetConfig;
+use crate::config::{DatasetConfig, InputFormat};
 use crate::db;
 use crate::error::{GraphError, Result};
 use crate::ingest::Resolver;
@@ -6,11 +6,13 @@ use crate::models::{
     DIRECTION_INCOMING, DIRECTION_OUTGOING, Edge, KEY_SEPARATOR, NodeDegree, NodeId, RawTriple,
     Triple, TripleId,
 };
+use crate::ntriples::{self, Parsed};
 use csv::ReaderBuilder;
 use rocksdb::{DB, WriteBatch, WriteOptions};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::io::BufRead;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -85,19 +87,44 @@ fn update_label(label_map: &mut HashMap<String, String>, id: &str, label: Option
 
 pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats> {
     let path = Path::new(&cfg.input.path);
-    let mut reader = ReaderBuilder::new()
-        .delimiter(cfg.delimiter_byte()?)
-        .flexible(true)
-        .quoting(false)
-        .has_headers(cfg.input.has_header)
-        .from_path(path)?;
 
-    let header = if cfg.input.has_header {
-        Some(reader.headers()?.clone())
-    } else {
-        None
-    };
-    let resolver = Resolver::new(cfg, header.as_ref())?;
+    // A stream of normalized triples for the configured format. Each item is
+    // `Ok(triple)` or `Err(())` for a row/line that failed to parse; blank and
+    // comment lines (N-Triples) are filtered out, not counted as failures.
+    let source: Box<dyn Iterator<Item = std::result::Result<RawTriple, ()>>> =
+        match cfg.input.format()? {
+            InputFormat::Delimited => {
+                let mut reader = ReaderBuilder::new()
+                    .delimiter(cfg.delimiter_byte()?)
+                    .flexible(true)
+                    .quoting(false)
+                    .has_headers(cfg.input.has_header)
+                    .from_path(path)?;
+                let header = if cfg.input.has_header {
+                    Some(reader.headers()?.clone())
+                } else {
+                    None
+                };
+                let resolver = Resolver::new(cfg, header.as_ref())?;
+                Box::new(
+                    reader
+                        .into_records()
+                        .map(move |rec| rec.ok().and_then(|r| resolver.resolve(&r).ok()).ok_or(())),
+                )
+            }
+            InputFormat::NTriples => {
+                let file = std::fs::File::open(path)?;
+                let reader = std::io::BufReader::new(file);
+                Box::new(reader.lines().filter_map(|line| match line {
+                    Ok(l) => match ntriples::parse_line(&l) {
+                        Parsed::Triple(t) => Some(Ok(*t)),
+                        Parsed::Bad => Some(Err(())),
+                        Parsed::Skip => None,
+                    },
+                    Err(_) => Some(Err(())),
+                }))
+            }
+        };
 
     // Resolve every column-family handle once, up front, rather than per row.
     // A missing family means a corrupt/outdated store — fail cleanly instead of
@@ -123,15 +150,8 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats> {
     let mut stats = ImportStats::default();
     let start = Instant::now();
 
-    for record in reader.records() {
-        let rec = match record {
-            Ok(r) => r,
-            Err(_) => {
-                stats.rows_failed += 1;
-                continue;
-            }
-        };
-        let raw: RawTriple = match resolver.resolve(&rec) {
+    for item in source {
+        let raw: RawTriple = match item {
             Ok(t) if !t.source.is_empty() && !t.target.is_empty() && !t.relation.is_empty() => t,
             _ => {
                 stats.rows_failed += 1;

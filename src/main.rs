@@ -5,6 +5,7 @@ mod error;
 mod import;
 mod ingest;
 mod models;
+mod ntriples;
 mod queries;
 mod tui;
 

@@ -30,6 +30,35 @@ pub struct Input {
     pub delimiter: String,
     #[serde(default = "default_true")]
     pub has_header: bool,
+    /// Input file format: "csv"/"tsv" (delimited, column-mapped) or
+    /// "ntriples"/"nt" (line-based RDF). Defaults to delimited.
+    #[serde(default)]
+    pub format: Option<String>,
+}
+
+/// How the input file is parsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputFormat {
+    /// Delimited (CSV/TSV), mapped through `[columns]`.
+    Delimited,
+    /// Line-based N-Triples RDF (`<s> <p> <o> .`); `[columns]` is ignored.
+    NTriples,
+}
+
+impl Input {
+    /// Resolve the configured format, erroring on an unknown name.
+    pub fn format(&self) -> Result<InputFormat, String> {
+        match self.format.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
+            None => Ok(InputFormat::Delimited),
+            Some(f) => match f.as_str() {
+                "csv" | "tsv" | "delimited" => Ok(InputFormat::Delimited),
+                "ntriples" | "nt" | "n-triples" => Ok(InputFormat::NTriples),
+                _ => Err(format!(
+                    "unknown input format '{f}' (use 'csv' or 'ntriples')"
+                )),
+            },
+        }
+    }
 }
 
 fn default_delimiter() -> String {
@@ -87,7 +116,10 @@ impl DatasetConfig {
             .map_err(|e| format!("reading config {}: {e}", path.display()))?;
         let cfg: DatasetConfig =
             toml::from_str(&text).map_err(|e| format!("parsing config {}: {e}", path.display()))?;
-        cfg.delimiter_byte()?;
+        cfg.input.format()?; // reject an unknown input format early
+        if cfg.input.format()? == InputFormat::Delimited {
+            cfg.delimiter_byte()?;
+        }
         Ok(cfg)
     }
 }
@@ -141,6 +173,24 @@ dedup_columns = ["source"]
         assert!(cfg.input.has_header);
         assert_eq!(cfg.input.delimiter, "\t");
         assert!(cfg.id.dedup_columns.is_empty());
+    }
+
+    #[test]
+    fn input_format_defaults_to_delimited_and_parses_ntriples() {
+        let cfg: DatasetConfig = toml::from_str(SAMPLE).unwrap();
+        assert_eq!(cfg.input.format(), Ok(InputFormat::Delimited));
+
+        let nt: DatasetConfig = toml::from_str(
+            "name='x'\ndb_path='d'\n[input]\npath='p'\nformat='ntriples'\n[columns]\nsource=0\nrelation=1\ntarget=2\n",
+        )
+        .unwrap();
+        assert_eq!(nt.input.format(), Ok(InputFormat::NTriples));
+
+        let bad: DatasetConfig = toml::from_str(
+            "name='x'\ndb_path='d'\n[input]\npath='p'\nformat='parquet'\n[columns]\nsource=0\nrelation=1\ntarget=2\n",
+        )
+        .unwrap();
+        assert!(bad.input.format().is_err());
     }
 
     #[test]

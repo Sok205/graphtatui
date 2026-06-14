@@ -13,7 +13,10 @@ is rare is a **terminal-native, zero-setup, single binary** explorer backed by a
 starts instantly. Think `less`/`htop`, but for knowledge graphs.
 
 > RocksDB is vendored through the `rocksdb` crate — **you do not install RocksDB
-> separately**; it builds when you compile (first build is slow).
+> separately**; it builds when you compile (first build is slow, and needs a
+> `clang`/`libclang` toolchain installed). To skip the C++ build entirely once a
+> release is published, install a prebuilt binary with
+> [`cargo binstall graphtatui`](https://github.com/cargo-bins/cargo-binstall).
 
 ## Quick start
 
@@ -69,6 +72,27 @@ theme = "synthwave"              # optional: "synthwave" (default), "matrix", or
 
 Only `source`, `relation`, and `target` are required. Example configs live in
 [`examples/`](examples/).
+
+### N-Triples (RDF) input
+
+If your data is already RDF in the line-based **N-Triples** format
+(`<subject> <predicate> <object> .` — the common form of DBpedia/Wikidata/YAGO
+dumps), set `format = "ntriples"` and skip the column mapping entirely — each
+line is one triple, and node labels are derived from each IRI's local name:
+
+```toml
+[input]
+path = "data/mydata.nt"
+format = "ntriples"      # "csv"/"tsv" (default) or "ntriples"
+```
+
+```bash
+graphtatui --config examples/demo-ntriples.dataset.toml import
+graphtatui --config examples/demo-ntriples.dataset.toml tui
+```
+
+IRIs (`<...>`), blank nodes (`_:b`), and literals (`"..."`, `"..."@en`,
+`"..."^^<type>`) are all handled; the `[columns]` block is ignored.
 
 ## A real dataset: YAGO3-10
 

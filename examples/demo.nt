@@ -1,0 +1,9 @@
+# A tiny N-Triples sample (RDF). Subjects/predicates are IRIs; labels are
+# derived from each IRI's local name.
+<http://ex.org/Einstein> <http://ex.org/bornIn> <http://ex.org/Ulm> .
+<http://ex.org/Einstein> <http://ex.org/field> <http://ex.org/Physics> .
+<http://ex.org/Einstein> <http://ex.org/name> "Albert Einstein"@en .
+<http://ex.org/Ulm> <http://ex.org/country> <http://ex.org/Germany> .
+<http://ex.org/Newton> <http://ex.org/field> <http://ex.org/Physics> .
+<http://ex.org/Newton> <http://ex.org/bornIn> <http://ex.org/Woolsthorpe> .
+<http://ex.org/Physics> <http://ex.org/partOf> <http://ex.org/Science> .

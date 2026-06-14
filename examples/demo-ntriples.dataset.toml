@@ -1,0 +1,18 @@
+name = "demo-nt"
+db_path = "./data/demo-nt-rocksdb"
+
+# N-Triples (line-based RDF) needs no column mapping — each line is one triple.
+[input]
+path = "examples/demo.nt"
+format = "ntriples"
+
+# [columns] is required by the schema but ignored for the ntriples format;
+# point the roles at any indices.
+[columns]
+source = 0
+relation = 1
+target = 2
+
+[viz.relation_colors]
+"http://ex.org/field" = "green"
+"http://ex.org/bornIn" = "cyan"

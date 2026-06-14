@@ -1,0 +1,53 @@
+name: release
+
+# Build prebuilt binaries on tag push so users can `cargo binstall graphtatui`
+# (or download an archive) instead of compiling RocksDB's C++ from source.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-13
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang (RocksDB build dependency)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package
+        shell: bash
+        run: |
+          dir="graphtatui-${{ matrix.target }}"
+          mkdir "$dir"
+          cp "target/${{ matrix.target }}/release/graphtatui" "$dir/"
+          cp README.md LICENSE-MIT LICENSE-APACHE "$dir/" 2>/dev/null || true
+          tar czf "$dir.tgz" "$dir"
+
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: graphtatui-${{ matrix.target }}.tgz

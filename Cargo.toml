@@ -4,6 +4,15 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Terminal-native graph explorer for arbitrary triple datasets"
+repository = "https://github.com/Sok205/graphtatui"
+
+# Lets users install a prebuilt binary with `cargo binstall graphtatui`
+# (no RocksDB/C++ toolchain build) once a tagged GitHub release exists, built by
+# .github/workflows/release.yml.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
+bin-dir = "{ name }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
 
 [[bin]]
 name = "graphtatui"
