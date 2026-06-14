@@ -1,4 +1,5 @@
 pub mod app;
+pub mod color;
 pub mod event;
 pub mod explorer;
 pub mod ui;

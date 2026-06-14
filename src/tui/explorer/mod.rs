@@ -254,12 +254,9 @@ impl Explorer {
     /// Degree-bucketed color for a node, used to make hubs stand out. Falls back
     /// to a neutral color when the node has no stored degree.
     pub fn node_color(&self, repo: &GraphRepository, id: &NodeId) -> ratatui::style::Color {
-        use ratatui::style::Color;
         match queries::get_degree(repo, &id.0).map(|d| d.unique_neighbor_count) {
-            Some(n) if n >= 50 => Color::LightRed,
-            Some(n) if n >= 10 => Color::LightYellow,
-            Some(n) if n >= 2 => Color::White,
-            _ => Color::Gray,
+            Some(n) => crate::tui::color::degree_color(n),
+            None => ratatui::style::Color::DarkGray,
         }
     }
 
