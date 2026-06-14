@@ -6,8 +6,10 @@ mod import;
 mod ingest;
 mod models;
 mod ntriples;
+mod peek;
 mod queries;
 mod tui;
+mod turtle;
 
 use clap::Parser;
 use cli::{Cli, Command};
@@ -18,6 +20,14 @@ use std::path::Path;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
+
+    // `peek` inspects a raw file and needs no dataset config — handle it before
+    // loading one (the whole point is that the config doesn't exist yet).
+    if let Command::Peek { path } = &cli.command {
+        print!("{}", peek::suggest(Path::new(path))?);
+        return Ok(());
+    }
+
     let cfg = DatasetConfig::load(Path::new(&cli.config))?;
 
     match cli.command {
@@ -37,6 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             distance,
         } => run_traverse(&cfg, &node, &relation, distance),
         Command::Tui => tui::run(&cfg),
+        Command::Peek { .. } => unreachable!("peek handled before config load"),
     }
 }
 

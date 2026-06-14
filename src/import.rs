@@ -91,6 +91,8 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats> {
     // A stream of normalized triples for the configured format. Each item is
     // `Ok(triple)` or `Err(())` for a row/line that failed to parse; blank and
     // comment lines (N-Triples) are filtered out, not counted as failures.
+    // Turtle is parsed up front; its skipped-statement count is folded in below.
+    let mut turtle_skipped = 0u64;
     let source: Box<dyn Iterator<Item = std::result::Result<RawTriple, ()>>> =
         match cfg.input.format()? {
             InputFormat::Delimited => {
@@ -124,6 +126,13 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats> {
                     Err(_) => Some(Err(())),
                 }))
             }
+            InputFormat::Turtle => {
+                // Turtle statements span lines, so the document is parsed whole.
+                let text = std::fs::read_to_string(path)?;
+                let (triples, skipped) = crate::turtle::parse(&text);
+                turtle_skipped = skipped as u64;
+                Box::new(triples.into_iter().map(Ok))
+            }
         };
 
     // Resolve every column-family handle once, up front, rather than per row.
@@ -148,6 +157,7 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats> {
     write_opts.disable_wal(true);
 
     let mut stats = ImportStats::default();
+    stats.rows_failed += turtle_skipped; // Turtle statements we couldn't parse
     let start = Instant::now();
 
     for item in source {

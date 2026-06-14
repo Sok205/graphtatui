@@ -37,4 +37,10 @@ pub enum Command {
 
     /// Launch the interactive terminal explorer.
     Tui,
+
+    /// Inspect a data file and print a suggested dataset.toml (does not import).
+    Peek {
+        /// Path to the data file to inspect.
+        path: String,
+    },
 }

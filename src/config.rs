@@ -43,6 +43,8 @@ pub enum InputFormat {
     Delimited,
     /// Line-based N-Triples RDF (`<s> <p> <o> .`); `[columns]` is ignored.
     NTriples,
+    /// Turtle RDF (`@prefix`, prefixed names, `a`, `;`/`,` lists).
+    Turtle,
 }
 
 impl Input {
@@ -53,8 +55,9 @@ impl Input {
             Some(f) => match f.as_str() {
                 "csv" | "tsv" | "delimited" => Ok(InputFormat::Delimited),
                 "ntriples" | "nt" | "n-triples" => Ok(InputFormat::NTriples),
+                "turtle" | "ttl" => Ok(InputFormat::Turtle),
                 _ => Err(format!(
-                    "unknown input format '{f}' (use 'csv' or 'ntriples')"
+                    "unknown input format '{f}' (use 'csv', 'ntriples', or 'turtle')"
                 )),
             },
         }

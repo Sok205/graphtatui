@@ -37,6 +37,21 @@ cargo build --release
 `--config` defaults to `./dataset.toml`, so you can drop a config there and omit
 the flag.
 
+<!-- Demo GIF: regenerate with `vhs docs/demo.tape` (see docs/demo.tape). -->
+<!-- ![graphtatui demo](docs/demo.gif) -->
+
+### Not sure how your file maps? `peek` it
+
+`peek` sniffs a data file and prints a ready-to-use config — delimiter, header,
+the three triple roles, or an RDF format — so you don't hand-author the TOML:
+
+```bash
+graphtatui peek mydata.tsv > dataset.toml   # then: graphtatui import
+```
+
+It recognizes delimited tables (CSV/TSV, with or without a header) and RDF
+(N-Triples / Turtle).
+
 ## Dataset config
 
 A dataset is described by one TOML file that maps your columns onto the triple
@@ -73,17 +88,22 @@ theme = "synthwave"              # optional: "synthwave" (default), "matrix", or
 Only `source`, `relation`, and `target` are required. Example configs live in
 [`examples/`](examples/).
 
-### N-Triples (RDF) input
+### RDF input (N-Triples / Turtle)
 
-If your data is already RDF in the line-based **N-Triples** format
-(`<subject> <predicate> <object> .` — the common form of DBpedia/Wikidata/YAGO
-dumps), set `format = "ntriples"` and skip the column mapping entirely — each
-line is one triple, and node labels are derived from each IRI's local name:
+If your data is already RDF, point the format at it and skip the column mapping
+entirely — node labels are derived from each IRI's local name. Two formats are
+supported:
+
+- **N-Triples** (`format = "ntriples"`) — line-based `<s> <p> <o> .`, the common
+  form of DBpedia/Wikidata/YAGO dumps.
+- **Turtle** (`format = "turtle"`) — adds `@prefix`, prefixed names (`ex:Thing`),
+  the `a` keyword, and `;`/`,` predicate-object lists. (Nested blank-node lists
+  `[ … ]` and collections `( … )` are skipped, not imported.)
 
 ```toml
 [input]
-path = "data/mydata.nt"
-format = "ntriples"      # "csv"/"tsv" (default) or "ntriples"
+path = "data/mydata.ttl"
+format = "turtle"        # "csv"/"tsv" (default), "ntriples", or "turtle"
 ```
 
 ```bash
@@ -184,7 +204,7 @@ graphtatui --config <cfg> tui
 - `/` — **fuzzy-find** a node by name (type to filter, `↑`/`↓` to pick, `Enter` to seed)
 - `e` / `i` / `b` — expand outgoing / incoming / both
 - `Enter` — **inspect** the selected node (degree + per-relation breakdown); `m` toggles loaded/global/local counts; **`Tab` switches to a Neighbors list** — `↑/↓` to pick any connected node (even unexpanded ones), `Enter` to hop to it; `Esc` closes
-- `j`/`k` (or `↑`/`↓`) — select · `x` dismiss · `p` pin
+- `j`/`k` (or `↑`/`↓`) — select · `x` dismiss · `p` pin · `u` (or `Backspace`) **go back** through focus history
 - scroll or `±` — **semantic zoom**: tiers from whole-graph overview → 3/2/1 hops around the focused node; `0` resets to overview · arrows — pan · click a node to open it
 - `s` — **stats dashboard**: relation mix, degree distribution, and hub/leaf/super counts for everything on the canvas
 - `M` — toggle the **minimap** (auto-shows on large or zoomed-in graphs) · `t` — cycle the **color theme**
