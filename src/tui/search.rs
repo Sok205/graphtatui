@@ -100,12 +100,25 @@ impl NodeFinder {
             .map(|&i| self.candidates[i].id.as_str())
     }
 
-    /// The top `max` matches as `(label, id, is_selected)` for rendering.
+    /// A window of at most `max` matches as `(label, id, is_selected)`, scrolled
+    /// so the selected match is always within the window. Lets the overlay page
+    /// through all results with ↑/↓ rather than only ever showing the top `max`.
     pub fn visible(&self, max: usize) -> Vec<(&str, &str, bool)> {
+        if self.results.is_empty() || max == 0 {
+            return Vec::new();
+        }
+        // Keep the selected row in view: once it scrolls past the last visible
+        // slot, advance the window so the selection sits at the bottom.
+        let start = if self.selected < max {
+            0
+        } else {
+            self.selected - max + 1
+        };
         self.results
             .iter()
-            .take(max)
             .enumerate()
+            .skip(start)
+            .take(max)
             .map(|(rank, &i)| {
                 let c = &self.candidates[i];
                 let label = if c.label.is_empty() { c.id.as_str() } else { c.label.as_str() };
@@ -214,6 +227,26 @@ mod tests {
         assert_eq!(f.result_count(), 0); // leading 'z' breaks it
         f.pop_char_n("zfrance".len()); // clear back to empty via repeated pops
         assert_eq!(f.result_count(), 4);
+    }
+
+    #[test]
+    fn visible_window_follows_selection_past_the_first_page() {
+        // 20 candidates, empty query -> all match in id order.
+        let nodes: Vec<(String, String)> = (0..20)
+            .map(|i| (format!("node{i:02}"), String::new()))
+            .collect();
+        let mut f = NodeFinder::new(nodes);
+        // Move selection to rank 12, with a window of 5 rows.
+        for _ in 0..12 {
+            f.select_next();
+        }
+        let win = f.visible(5);
+        assert_eq!(win.len(), 5);
+        // The selected row (rank 12) must be present and flagged.
+        assert!(win.iter().any(|(_, _, sel)| *sel));
+        // Window should end at the selection: last row is the selected one.
+        assert!(win.last().unwrap().2, "selected should be the bottom row");
+        assert_eq!(win.last().unwrap().1, "node12");
     }
 
     #[test]

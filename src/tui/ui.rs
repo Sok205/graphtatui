@@ -107,8 +107,10 @@ fn render_node_search_results(
     main_area: Rect,
     input_area: Rect,
 ) {
-    const MAX_ROWS: usize = 10;
-    let matches = finder.visible(MAX_ROWS);
+    // Use up to ~half the canvas height for results so long match lists are
+    // browsable; visible() windows around the selection so ↑/↓ scroll.
+    let max_rows = (main_area.height.saturating_sub(2) / 2).clamp(1, 18) as usize;
+    let matches = finder.visible(max_rows);
     let shown = matches.len().max(1); // reserve a line for the "no matches" hint
     let height = (shown as u16 + 2).min(main_area.height.saturating_sub(1));
     let width = main_area.width.saturating_sub(2).min(70);
@@ -141,7 +143,12 @@ fn render_node_search_results(
             .collect()
     };
 
-    let title = format!(" {} matches  ↑/↓ select · Enter open · Esc cancel ", finder.result_count());
+    let position = if finder.result_count() == 0 {
+        String::from("no")
+    } else {
+        format!("{}/{}", finder.selected + 1, finder.result_count())
+    };
+    let title = format!(" {position} matches  ↑/↓ select · Enter open · Esc cancel ");
     frame.render_widget(Clear, area);
     frame.render_widget(
         List::new(items).block(

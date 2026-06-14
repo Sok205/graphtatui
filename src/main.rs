@@ -40,13 +40,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn run_import(cfg: &DatasetConfig) -> Result<(), Box<dyn std::error::Error>> {
     println!("Importing dataset '{}' from {}", cfg.name, cfg.input.path);
-    // Import rebuilds the store from scratch. Clear any existing store first:
-    // reopening a previously-imported (and compacted) DB with the bulk-load
-    // options fails with "db has more levels than options.num_levels".
+    // Import rebuilds the store from scratch. Always clear any existing store
+    // first: reopening a previously-imported (and compacted) DB with the
+    // bulk-load options fails with "db has more levels than options.num_levels".
+    // remove_dir_all on a missing path is a no-op we ignore, so this is safe to
+    // run unconditionally and can't leave a stale store behind.
     let db_path = Path::new(&cfg.db_path);
-    if db_path.exists() {
-        println!("Clearing existing store at {} for a fresh import", cfg.db_path);
-        std::fs::remove_dir_all(db_path)?;
+    match std::fs::remove_dir_all(db_path) {
+        Ok(()) => println!("Cleared existing store at {} for a fresh import", cfg.db_path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
 
     println!("Connecting to database at: {}", cfg.db_path);
