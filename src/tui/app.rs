@@ -6,6 +6,9 @@ use ratatui::widgets::ListState;
 use std::cell::Cell;
 use std::fmt;
 
+/// Working-set size above which the minimap auto-shows.
+pub const MINIMAP_AUTO_NODES: usize = 40;
+
 /// A result row to display in the results panel.
 #[derive(Debug, Clone)]
 pub struct ResultRow {
@@ -90,6 +93,19 @@ pub struct App {
 
     // Count mode for the inspector; persists across opens.
     pub count_mode: crate::tui::inspector::CountMode,
+
+    // Active chrome theme (cycled with `t`).
+    pub theme: crate::tui::theme::ThemeKind,
+
+    // Whether the working-set stats dashboard overlay is shown (`s`).
+    pub show_stats: bool,
+
+    // Minimap visibility override: None = auto, Some(b) = forced (`M`).
+    pub minimap_override: Option<bool>,
+
+    // Monotonic animation frame counter, advanced by the run loop's steady tick
+    // and read for the focus-node pulse.
+    pub anim_frame: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +196,13 @@ impl App {
         let mut query_list_state = ListState::default();
         query_list_state.select(Some(0));
 
+        let theme = cfg
+            .viz
+            .theme
+            .as_deref()
+            .and_then(crate::tui::theme::ThemeKind::from_config_str)
+            .unwrap_or_default();
+
         Self {
             should_quit: false,
             input_mode: InputMode::Navigating,
@@ -198,7 +221,39 @@ impl App {
             node_search: None,
             inspector: None,
             count_mode: crate::tui::inspector::CountMode::default(),
+            theme,
+            show_stats: false,
+            minimap_override: None,
+            anim_frame: 0,
         }
+    }
+
+    /// Cycle to the next chrome theme.
+    pub fn cycle_theme(&mut self) {
+        self.theme = self.theme.next();
+        self.status_msg = format!("Theme: {}", self.theme.label());
+        self.explorer.status = format!("Theme: {}", self.theme.label());
+    }
+
+    /// Toggle the working-set stats dashboard overlay.
+    pub fn toggle_stats(&mut self) {
+        self.show_stats = !self.show_stats;
+    }
+
+    /// Whether the minimap would show on its own: large enough working set, or
+    /// zoomed in past the fit-all level.
+    pub fn minimap_auto(&self) -> bool {
+        self.explorer.ws.node_count() > MINIMAP_AUTO_NODES || self.explorer.zoom() > 1.0
+    }
+
+    /// Effective minimap visibility: the manual override if set, else the auto rule.
+    pub fn minimap_visible(&self) -> bool {
+        self.minimap_override.unwrap_or_else(|| self.minimap_auto())
+    }
+
+    /// Force the minimap on/off (flips the current effective visibility).
+    pub fn toggle_minimap(&mut self) {
+        self.minimap_override = Some(!self.minimap_visible());
     }
 
     /// Toggle the node inspector for the currently selected explorer node.

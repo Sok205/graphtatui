@@ -9,13 +9,21 @@ use crate::queries::Query;
 use crate::tui::app::{App, CanvasViewport, InputMode, QueryResult, ResultRow, Screen};
 use crate::tui::explorer::Dir;
 
-// Poll quickly while the layout animates, slowly when idle.
+// Poll quickly while the layout animates, at ~10fps while the focus pulse runs,
+// slowly when fully idle.
 const ANIMATING_POLL: Duration = Duration::from_millis(33);
+const PULSE_POLL: Duration = Duration::from_millis(100);
 const IDLE_POLL: Duration = Duration::from_millis(250);
 
 pub fn handle_events(app: &mut App) -> bool {
-    let timeout = if app.screen == Screen::Explorer && app.explorer.is_settling() {
-        ANIMATING_POLL
+    let timeout = if app.screen == Screen::Explorer {
+        if app.explorer.is_settling() {
+            ANIMATING_POLL
+        } else if app.explorer.ws.selected().is_some() {
+            PULSE_POLL
+        } else {
+            IDLE_POLL
+        }
     } else {
         IDLE_POLL
     };
@@ -440,6 +448,10 @@ fn handle_explorer_navigating(app: &mut App, key: KeyEvent) {
         KeyCode::Char('+') | KeyCode::Char('=') => app.explorer.zoom_in(),
         KeyCode::Char('-') | KeyCode::Char('_') => app.explorer.zoom_out(),
         KeyCode::Char('0') => app.explorer.reset_view(),
+        KeyCode::Char('s') => app.toggle_stats(),
+        KeyCode::Char('M') => app.toggle_minimap(),
+        KeyCode::Char('t') => app.cycle_theme(),
+        KeyCode::Esc if app.show_stats => app.show_stats = false,
         KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down => pan_with_key(app, key.code),
         KeyCode::Char('x') => {
             if let Some(sel) = app.explorer.ws.selected().cloned() {

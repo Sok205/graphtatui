@@ -1,12 +1,15 @@
 use crate::tui::app::{App, CanvasViewport, InputMode, Screen};
 use crate::tui::explorer::density::DensityGrid;
+use crate::tui::explorer::minimap::Minimap;
+use crate::tui::explorer::stats::WorkingSetStats;
+use crate::tui::theme::Theme;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::canvas::{Canvas, Circle, Line as CanvasLine, Points, Rectangle};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Sparkline, Wrap};
 
 const TITLE_BAR_HEIGHT: u16 = 3;
 const STATUS_BAR_HEIGHT: u16 = 2;
@@ -20,16 +23,105 @@ const DENSITY_LEVELS: usize = 8;
 const EDGE_DRAW_CAP: usize = 5000;
 
 pub fn render(frame: &mut Frame, app: &App) {
+    let theme = Theme::of(app.theme);
     match app.screen {
         Screen::Queries => render_queries(frame, app),
-        Screen::Explorer => render_explorer(frame, app),
+        Screen::Explorer => render_explorer(frame, app, &theme),
+    }
+    if app.show_stats && app.screen == Screen::Explorer {
+        render_stats_overlay(frame, &app.explorer, &theme);
     }
     if app.show_help {
-        render_help_overlay(frame, app);
+        render_help_overlay(frame, app, &theme);
     }
     if let Some(data) = &app.inspector {
-        render_inspector_overlay(frame, data, app.count_mode, app.explorer.palette());
+        render_inspector_overlay(frame, data, app.count_mode, app.explorer.palette(), &theme);
     }
+}
+
+/// Centered overlay with whole-working-set stats: relation mix (horizontal
+/// bars), degree distribution (sparkline), and headline counts.
+fn render_stats_overlay(frame: &mut Frame, explorer: &crate::tui::explorer::Explorer, theme: &Theme) {
+    const REL_ROWS: usize = 6;
+    const NAME_W: usize = 16;
+
+    let stats = WorkingSetStats::compute(&explorer.ws, |id| explorer.is_super(id));
+
+    let width = 46u16.min(frame.area().width.saturating_sub(2));
+    let rel_rows = stats.relations.len().clamp(1, REL_ROWS) as u16;
+    // relations + "degree spread" label + sparkline + footer.
+    let inner_h = rel_rows + 3;
+    let height = (inner_h + 2).min(frame.area().height.saturating_sub(2));
+    let area = centered_rect(width, height, frame.area());
+
+    frame.render_widget(Clear, area);
+    let block = Block::bordered()
+        .title(" Working set ")
+        .border_style(Style::new().fg(theme.border))
+        .title_style(Style::new().fg(theme.title).add_modifier(Modifier::BOLD));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if stats.node_count == 0 && stats.super_count == 0 {
+        frame.render_widget(
+            Paragraph::new(Span::styled("  (no nodes loaded)", Style::new().fg(theme.dim))),
+            inner,
+        );
+        return;
+    }
+
+    let [rel_area, deg_label_area, spark_area, foot_area] = Layout::vertical([
+        Constraint::Length(rel_rows),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+    ])
+    .areas(inner);
+
+    // Relation mix as manual horizontal bars (full control over labels + color).
+    let max_count = stats.relations.first().map(|(_, c)| *c).unwrap_or(1).max(1);
+    let bar_span = (rel_area.width as usize).saturating_sub(NAME_W + 7).max(1) as u64;
+    let rel_lines: Vec<Line> = stats
+        .relations
+        .iter()
+        .take(REL_ROWS)
+        .map(|(rel, count)| {
+            let name = clip(short_relation(rel), NAME_W);
+            let filled = ((*count * bar_span) / max_count) as usize;
+            let bar = "█".repeat(filled.max(usize::from(*count > 0)));
+            Line::from(vec![
+                Span::styled(format!("{name:<NAME_W$} "), Style::new().fg(theme.text)),
+                Span::styled(bar, Style::new().fg(theme.accent)),
+                Span::styled(format!(" {count}"), Style::new().fg(theme.dim)),
+            ])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(rel_lines), rel_area);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled("degree spread", Style::new().fg(theme.dim))),
+        deg_label_area,
+    );
+    frame.render_widget(
+        Sparkline::default()
+            .data(&stats.degree_histogram)
+            .style(Style::new().fg(theme.accent)),
+        spark_area,
+    );
+
+    let mut foot = format!(
+        "{} nodes · {} hubs · {} leaves · {} edges",
+        stats.node_count, stats.hub_count, stats.leaf_count, stats.edge_count
+    );
+    if stats.super_count > 0 {
+        foot.push_str(&format!("\n{} super-nodes", stats.super_count));
+    }
+    frame.render_widget(
+        Paragraph::new(foot)
+            .style(Style::new().fg(theme.text))
+            .wrap(Wrap { trim: true }),
+        foot_area,
+    );
 }
 
 /// Centered, bordered overlay showing the selected node's identity, degree, and
@@ -40,6 +132,7 @@ fn render_inspector_overlay(
     data: &crate::tui::inspector::InspectorData,
     mode: crate::tui::inspector::CountMode,
     palette: &crate::tui::explorer::palette::RelationPalette,
+    theme: &Theme,
 ) {
     use crate::tui::inspector::InspectorView;
 
@@ -66,7 +159,7 @@ fn render_inspector_overlay(
     };
     top.push(Line::from(Span::styled(
         header,
-        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
     )));
 
     let footer = Line::from(Span::styled(
@@ -102,7 +195,7 @@ fn render_inspector_overlay(
         InspectorView::Relations => {
             render_relation_rows(&mut lines, data, mode, palette, avail)
         }
-        InspectorView::Neighbors => render_neighbor_rows(&mut lines, data, palette, avail),
+        InspectorView::Neighbors => render_neighbor_rows(&mut lines, data, palette, theme, avail),
     }
     lines.push(footer);
 
@@ -112,7 +205,8 @@ fn render_inspector_overlay(
         Paragraph::new(lines).block(
             Block::bordered()
                 .title(title)
-                .border_style(Style::new().fg(Color::Cyan)),
+                .border_style(Style::new().fg(theme.border))
+                .title_style(Style::new().fg(theme.title)),
         ),
         area,
     );
@@ -165,6 +259,7 @@ fn render_neighbor_rows(
     lines: &mut Vec<Line>,
     data: &crate::tui::inspector::InspectorData,
     palette: &crate::tui::explorer::palette::RelationPalette,
+    theme: &Theme,
     avail: usize,
 ) {
     if data.neighbors.is_empty() {
@@ -190,7 +285,7 @@ fn render_neighbor_rows(
         let label = abbrev_neighbor(&n.label);
         // Not-yet-loaded neighbours are dimmed so you can see what's new.
         let text_style = if selected {
-            Style::new().fg(Color::Black).bg(Color::Cyan)
+            Style::new().fg(theme.selection_fg).bg(theme.selection_bg)
         } else if n.loaded {
             Style::new().fg(Color::Gray)
         } else {
@@ -244,7 +339,7 @@ fn abbrev_title(s: &str) -> String {
 }
 
 /// Centered, bordered help popup listing keybindings for the active screen.
-fn render_help_overlay(frame: &mut Frame, app: &App) {
+fn render_help_overlay(frame: &mut Frame, app: &App, theme: &Theme) {
     let common: &[(&str, &str)] = &[
         ("Tab", "switch Queries / Explorer"),
         ("?", "toggle this help"),
@@ -261,6 +356,9 @@ fn render_help_overlay(frame: &mut Frame, app: &App) {
         ("+ / -  scroll", "zoom (detail tiers: overview→ring)"),
         ("arrows", "pan"),
         ("0", "reset view (overview)"),
+        ("s", "stats dashboard"),
+        ("M", "toggle minimap"),
+        ("t", "cycle theme"),
         ("click", "open a node"),
     ];
     let queries: &[(&str, &str)] = &[
@@ -283,7 +381,7 @@ fn render_help_overlay(frame: &mut Frame, app: &App) {
     };
     lines.push(Line::from(Span::styled(
         format!("  {title}  "),
-        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
     )));
     for (k, d) in section {
         lines.push(key_help_line(k, d));
@@ -291,7 +389,7 @@ fn render_help_overlay(frame: &mut Frame, app: &App) {
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         "  General  ",
-        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
     )));
     for (k, d) in common {
         lines.push(key_help_line(k, d));
@@ -310,7 +408,8 @@ fn render_help_overlay(frame: &mut Frame, app: &App) {
         Paragraph::new(lines).block(
             Block::bordered()
                 .title(" Help ")
-                .border_style(Style::new().fg(Color::Cyan)),
+                .border_style(Style::new().fg(theme.border))
+                .title_style(Style::new().fg(theme.title)),
         ),
         area,
     );
@@ -615,7 +714,7 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(status, area);
 }
 
-fn render_explorer(frame: &mut Frame, app: &App) {
+fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
     let area = frame.area();
     let [title_area, main_area, input_area, status_area] = Layout::vertical([
         Constraint::Length(3),
@@ -626,10 +725,13 @@ fn render_explorer(frame: &mut Frame, app: &App) {
     .areas(area);
 
     let title = Paragraph::new(Line::from(Span::styled(
-        " Graph Explorer  —  Tab: switch to Queries ",
-        Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD),
+        format!(
+            " Graph Explorer  —  Tab: Queries · t: {} theme ",
+            app.theme.label()
+        ),
+        Style::new().fg(theme.title).add_modifier(Modifier::BOLD),
     )))
-    .block(Block::bordered().style(Style::new().fg(Color::Magenta)));
+    .block(Block::bordered().style(Style::new().fg(theme.border)));
     frame.render_widget(title, title_area);
 
     let ws = &app.explorer.ws;
@@ -901,6 +1003,13 @@ fn render_explorer(frame: &mut Frame, app: &App) {
         };
         let super_r = (node_r * 1.3).max(view_span * 0.02);
 
+        // Themed colors + animation frame, copied into the move closure.
+        let super_col = theme.super_node;
+        let badge_col = theme.badge;
+        let label_col = theme.text;
+        let pulse_col = theme.pulse;
+        let anim_frame = app.anim_frame;
+
         let canvas = Canvas::default()
             .block(canvas_block)
             .marker(Marker::Braille)
@@ -952,19 +1061,21 @@ fn render_explorer(frame: &mut Frame, app: &App) {
                         y: y - super_r,
                         width: super_r * 2.0,
                         height: super_r * 2.0,
-                        color: Color::LightMagenta,
+                        color: super_col,
                     });
                 }
                 if let Some((sx, sy)) = sel_pt {
+                    // Breathing halo so the eye locks onto the focus.
+                    let pr = crate::tui::theme::pulse_radius(halo_r, anim_frame);
                     ctx.draw(&Circle {
                         x: sx,
                         y: sy,
-                        radius: halo_r,
-                        color: Color::Cyan,
+                        radius: pr,
+                        color: pulse_col,
                     });
                     ctx.draw(&Points {
                         coords: &[(sx, sy)],
-                        color: Color::Cyan,
+                        color: pulse_col,
                     });
                 }
                 ctx.layer();
@@ -972,7 +1083,7 @@ fn render_explorer(frame: &mut Frame, app: &App) {
                     ctx.print(
                         *x,
                         *y,
-                        Span::styled(label.clone(), Style::new().fg(Color::White)),
+                        Span::styled(label.clone(), Style::new().fg(label_col)),
                     );
                 }
                 // Always label super-nodes (▣ rel ×N), regardless of label budget.
@@ -982,9 +1093,7 @@ fn render_explorer(frame: &mut Frame, app: &App) {
                         *y,
                         Span::styled(
                             label.clone(),
-                            Style::new()
-                                .fg(Color::LightMagenta)
-                                .add_modifier(Modifier::BOLD),
+                            Style::new().fg(super_col).add_modifier(Modifier::BOLD),
                         ),
                     );
                 }
@@ -994,12 +1103,28 @@ fn render_explorer(frame: &mut Frame, app: &App) {
                         *y,
                         Span::styled(
                             badge.clone(),
-                            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                            Style::new().fg(badge_col).add_modifier(Modifier::BOLD),
                         ),
                     );
                 }
             });
         frame.render_widget(canvas, main_area);
+
+        // Minimap: a downsampled overview with the current view rectangle. Auto
+        // for big / zoomed graphs; `M` overrides.
+        if app.minimap_visible() {
+            let all_coords: Vec<(f64, f64)> =
+                ws.nodes().iter().filter_map(|n| pt(&n.id)).collect();
+            if all_coords.len() > 1 {
+                let mm = Minimap::build(
+                    &all_coords,
+                    [cmin_x, cmax_x, cmin_y, cmax_y],
+                    [min_x, max_x, min_y, max_y],
+                    400,
+                );
+                render_minimap(frame, &mm, main_area, theme);
+            }
+        }
 
         // Relation colour legend (top-right overlay).
         let mut rels: Vec<&str> = ws.edges().iter().map(|e| e.relation.as_str()).collect();
@@ -1078,6 +1203,62 @@ fn short_relation(relation: &str) -> &str {
     relation.rsplit('/').next().unwrap_or(relation)
 }
 
+/// Truncate a string to `max` chars with an ellipsis.
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() > max {
+        let head: String = s.chars().take(max.saturating_sub(1)).collect();
+        format!("{head}…")
+    } else {
+        s.to_string()
+    }
+}
+
+/// Draw the minimap as a small bordered Canvas docked at the bottom-right of
+/// `host`: every (downsampled) node as a dim dot, the current view as an accent
+/// rectangle.
+fn render_minimap(frame: &mut Frame, mm: &Minimap, host: Rect, theme: &Theme) {
+    let w = 26u16.min(host.width.saturating_sub(2));
+    let h = 10u16.min(host.height.saturating_sub(2));
+    if w < 6 || h < 4 {
+        return; // too small to be useful
+    }
+    let x = host.x + host.width.saturating_sub(w + 1);
+    let y = host.y + host.height.saturating_sub(h + 1);
+    let area = Rect::new(x, y, w, h);
+
+    let [bx0, bx1, by0, by1] = mm.bounds;
+    let [vx0, vx1, vy0, vy1] = mm.viewport;
+    let nodes = mm.nodes.clone();
+    let dim = theme.dim;
+    let accent = theme.accent;
+
+    let canvas = Canvas::default()
+        .block(
+            Block::bordered()
+                .title(" map ")
+                .border_style(Style::new().fg(theme.border)),
+        )
+        .marker(Marker::Braille)
+        .x_bounds([bx0, bx1])
+        .y_bounds([by0, by1])
+        .paint(move |ctx| {
+            ctx.draw(&Points {
+                coords: nodes.as_slice(),
+                color: dim,
+            });
+            ctx.layer();
+            ctx.draw(&Rectangle {
+                x: vx0,
+                y: vy0,
+                width: (vx1 - vx0).max(0.0),
+                height: (vy1 - vy0).max(0.0),
+                color: accent,
+            });
+        });
+    frame.render_widget(Clear, area);
+    frame.render_widget(canvas, area);
+}
+
 /// Bounds covering `vals` with 10% padding; never degenerate.
 fn padded_bounds(vals: &[f64]) -> [f64; 2] {
     if vals.is_empty() {
@@ -1128,11 +1309,64 @@ fn density_color(level: usize, levels: usize) -> Color {
 mod repro {
     use super::*;
     use crate::config::DatasetConfig;
-    use crate::db::{ROCKS_DB_PATH, connect_read_optimized};
+    use crate::db::{ROCKS_DB_PATH, connect_read_optimized, connect_to_db};
+    use crate::models::{NodeId, TripleId};
     use crate::tui::app::{App, Screen};
-    use crate::tui::explorer::Dir;
+    use crate::tui::explorer::{Dir, EdgeView};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+
+    fn test_cfg() -> DatasetConfig {
+        toml::from_str(
+            "name='x'\ndb_path='d'\n[input]\npath='p'\n[columns]\nsource=0\nrelation=1\ntarget=2\n",
+        )
+        .unwrap()
+    }
+
+    /// Render the explorer with the stats dashboard, minimap, and focus pulse all
+    /// active over a synthetic working set — guards the new overlays against
+    /// runtime panics without needing the real store. All three themes are drawn.
+    #[test]
+    fn renders_overlays_without_panicking() {
+        use crate::tui::theme::ThemeKind;
+
+        let path = std::env::temp_dir().join(format!("gt-ui-smoke-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let db = connect_to_db(path.to_str().unwrap()).unwrap();
+        let cfg = test_cfg();
+        let mut app = App::new(crate::db::GraphRepository::new(db), &cfg);
+        app.screen = Screen::Explorer;
+
+        // A small star graph plus a super-node so every code path has data.
+        app.explorer.ws.add_node(NodeId("hub".into()), "Hub");
+        for i in 0..5 {
+            let t = format!("t{i}");
+            app.explorer.ws.add_node(NodeId(t.clone()), t.clone());
+            app.explorer.ws.add_edge(EdgeView {
+                triple_id: TripleId(i as u64 + 1),
+                source: NodeId("hub".into()),
+                target: NodeId(t),
+                relation: "/r/knows".into(),
+            });
+        }
+        app.explorer.ws.select(NodeId("hub".into()));
+        app.explorer.set_focus(NodeId("hub".into()));
+        for _ in 0..10 {
+            app.explorer.layout_tick();
+        }
+        app.show_stats = true;
+        app.minimap_override = Some(true);
+
+        let mut terminal = Terminal::new(TestBackend::new(180, 50)).unwrap();
+        for (frame, kind) in [ThemeKind::Synthwave, ThemeKind::Matrix, ThemeKind::Mono]
+            .into_iter()
+            .enumerate()
+        {
+            app.theme = kind;
+            app.anim_frame = frame as u64 * 4; // exercise different pulse phases
+            terminal.draw(|f| render(f, &app)).unwrap();
+        }
+    }
 
     #[test]
     #[ignore = "real DB repro"]

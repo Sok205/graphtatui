@@ -4,6 +4,7 @@ pub mod event;
 pub mod explorer;
 pub mod inspector;
 pub mod search;
+pub mod theme;
 pub mod ui;
 
 use app::{App, Screen};
@@ -51,8 +52,17 @@ fn run_inner(
             app.explorer.layout_tick();
         }
 
-        // Only redraw when something changed or the layout is animating.
-        if app.needs_redraw || settling {
+        // Steady ~10fps animation: while a node is selected in the explorer, the
+        // focus halo breathes, so bump the frame counter and redraw each loop.
+        // The event poll (event.rs) paces this loop to ~100ms when idle here.
+        let animating =
+            app.screen == Screen::Explorer && app.explorer.ws.selected().is_some();
+        if animating {
+            app.anim_frame = app.anim_frame.wrapping_add(1);
+        }
+
+        // Only redraw when something changed or an animation is running.
+        if app.needs_redraw || settling || animating {
             terminal.draw(|frame| render(frame, &app))?;
             app.needs_redraw = false;
         }

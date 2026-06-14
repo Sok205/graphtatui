@@ -4,8 +4,10 @@ pub mod aggregate;
 pub mod density;
 pub mod layout;
 pub mod lod;
+pub mod minimap;
 pub mod palette;
 pub mod radial;
+pub mod stats;
 
 use std::collections::{HashMap, HashSet};
 

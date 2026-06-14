@@ -59,6 +59,9 @@ relation_label = "relation;label" # optional
 [id]
 dedup_columns = ["source"]        # optional: extra columns folded into the triple id
 
+[viz]
+theme = "synthwave"              # optional: "synthwave" (default), "matrix", or "mono"
+
 [viz.relation_colors]             # optional: pin colors for relation types
 "/r/IsA" = "green"
 "/r/RelatedTo" = "cyan"
@@ -159,8 +162,16 @@ graphtatui --config <cfg> tui
 - `Enter` — **inspect** the selected node (degree + per-relation breakdown); `m` toggles loaded/global/local counts; **`Tab` switches to a Neighbors list** — `↑/↓` to pick any connected node (even unexpanded ones), `Enter` to hop to it; `Esc` closes
 - `j`/`k` (or `↑`/`↓`) — select · `x` dismiss · `p` pin
 - scroll or `±` — **semantic zoom**: tiers from whole-graph overview → 3/2/1 hops around the focused node; `0` resets to overview · arrows — pan · click a node to open it
+- `s` — **stats dashboard**: relation mix, degree distribution, and hub/leaf/super counts for everything on the canvas
+- `M` — toggle the **minimap** (auto-shows on large or zoomed-in graphs) · `t` — cycle the **color theme**
 - `Tab` — switch between the explorer and the query list
 - `?` — help overlay · `q` — quit
+
+The selected node is marked by a gently **breathing halo** so the focus stays
+easy to find. A **minimap** in the bottom-right corner shows the whole working
+set with a rectangle for the part you're viewing — handy once the graph outgrows
+the screen. Three **themes** (`synthwave`, `matrix`, `mono`) re-skin the chrome
+live with `t`; set a default with `[viz] theme = "matrix"` in the config.
 
 Edges are colored by relation type (with a legend); nodes are colored by degree
 on a perceptual ramp so hubs stand out (truecolor, with a 256-color fallback).

@@ -51,6 +51,9 @@ pub struct VizConfig {
     /// Optional explicit relation -> color-name overrides for the explorer.
     #[serde(default)]
     pub relation_colors: HashMap<String, String>,
+    /// Optional default chrome theme: "synthwave", "matrix", or "mono".
+    #[serde(default)]
+    pub theme: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
