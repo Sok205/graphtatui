@@ -66,7 +66,7 @@ fn rgb_to_xterm256(r: u8, g: u8, b: u8) -> u8 {
     let gray_idx = (232 + gray_step).min(255) as u8;
     let gray_err = sq(u16::from(gray_level), r) + sq(u16::from(gray_level), g) + sq(u16::from(gray_level), b);
 
-    if gray_err < cube_err { gray_idx } else { cube_idx as u8 }
+    if gray_err < cube_err { gray_idx } else { cube_idx }
 }
 
 fn sq(level: u16, v: u8) -> u32 {
