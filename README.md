@@ -258,6 +258,21 @@ Triples are projected at import time into seven RocksDB column families
 tighter prefix on `relation_index`; the explorer expands one node's neighbors at
 a time, degree-guarded, so it never has to hold the whole graph in memory.
 
+## Development
+
+Before opening a PR, run the **maintainer** checklist (formatting, clippy with
+warnings-as-errors, tests, and a scan for debug leftovers):
+
+```bash
+./scripts/graphtatui-maintainer.sh
+```
+
+A Claude Code hook (`.claude/settings.json` → `.claude/hooks/graphtatui-maintainer.sh`)
+runs this same script automatically before any `git push` or `gh pr create` and
+**blocks** the command if the repo isn't clean — so a PR is never opened over
+unformatted, lint-dirty, or failing code. The same checks run in CI
+(`.github/workflows/ci.yml`).
+
 ## License
 
 Dual-licensed under either of [MIT](LICENSE-MIT) or
