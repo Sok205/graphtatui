@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Command palette (`:`) inside the explorer — a small filter DSL
+  (`seed`/`path`/`neighbors`/`expand`/`traverse` with `via rel>[,…]` direction
+  filters and `depth N`) whose results render into the graph and highlight.
+  Replaces the separate Queries screen (CLI queries unchanged).
 - Big-graph explorer: node inspector, semantic level-of-detail zoom, organic
   egocentric radial layout, and relation-aggregating super-nodes.
 - Explorer UI: minimap with viewport, working-set stats dashboard, three color
@@ -22,6 +26,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   release workflow; CI workflow (fmt + clippy + test).
 
 ### Changed
+- Streaming import: degrees are computed by a bounded-memory merge-join over the
+  sorted adjacency CFs and labels stream through a `nodes`-CF merge operator, so
+  import no longer holds the full adjacency/label maps in RAM ("scales past RAM"
+  now holds for ingest too).
 - Replaced `Box<dyn Error>` in the storage and query layers with a typed
   `GraphError`.
 
