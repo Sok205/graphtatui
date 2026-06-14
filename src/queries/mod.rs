@@ -131,10 +131,7 @@ pub fn count_successors(
     repo: &GraphRepository,
     node_id: &str,
 ) -> Result<u64, Box<dyn std::error::Error>> {
-    let successors: Vec<Edge> = match find_successors(repo, node_id) {
-        Ok(edges) => edges,
-        Err(e) => return Err(e),
-    };
+    let successors: Vec<Edge> = find_successors(repo, node_id)?;
     let count: usize = successors.len();
     Ok(count.try_into().unwrap())
 }
@@ -174,10 +171,7 @@ pub fn count_predecessors(
     repo: &GraphRepository,
     node_id: &str,
 ) -> Result<u64, Box<dyn std::error::Error>> {
-    let predecessors: Vec<Edge> = match find_predecessors(repo, node_id) {
-        Ok(edges) => edges,
-        Err(e) => return Err(e),
-    };
+    let predecessors: Vec<Edge> = find_predecessors(repo, node_id)?;
     let count: usize = predecessors.len();
     Ok(count.try_into().unwrap())
 }
@@ -205,10 +199,7 @@ pub fn count_neighbors(
     repo: &GraphRepository,
     node_id: &str,
 ) -> Result<u64, Box<dyn std::error::Error>> {
-    let neighbors: Vec<Edge> = match find_neighbors(repo, node_id) {
-        Ok(edges) => edges,
-        Err(e) => return Err(e),
-    };
+    let neighbors: Vec<Edge> = find_neighbors(repo, node_id)?;
     let neighbors_count: usize = neighbors.len();
     Ok(neighbors_count.try_into().unwrap())
 }
@@ -666,7 +657,7 @@ pub fn check_relation(
         left
     };
 
-    let mut expand = |queue: &mut VecDeque<String>,
+    let expand = |queue: &mut VecDeque<String>,
                       visited: &mut HashMap<String, Option<String>>,
                       other: &HashMap<String, Option<String>>|
      -> Result<Option<String>, Box<dyn std::error::Error>> {
@@ -696,10 +687,8 @@ pub fn check_relation(
             if let Some(meet) = expand(&mut queue_fwd, &mut parent_fwd, &parent_bwd)? {
                 return Ok(Some(reconstruct(&meet, &parent_fwd, &parent_bwd)));
             }
-        } else {
-            if let Some(meet) = expand(&mut queue_bwd, &mut parent_bwd, &parent_fwd)? {
-                return Ok(Some(reconstruct(&meet, &parent_fwd, &parent_bwd)));
-            }
+        } else if let Some(meet) = expand(&mut queue_bwd, &mut parent_bwd, &parent_fwd)? {
+            return Ok(Some(reconstruct(&meet, &parent_fwd, &parent_bwd)));
         }
     }
 
@@ -785,16 +774,11 @@ pub fn debug_list_nodes(
         .iterator_cf(cf, rocksdb::IteratorMode::Start);
 
     println!("\n=== First {} nodes in 'nodes' CF ===", limit);
-    let mut count = 0;
-    for item in iter {
-        if count >= limit {
-            break;
-        }
+    for item in iter.take(limit) {
         let (key, value) = item?;
         let node_id = String::from_utf8_lossy(&key);
         let label: String = bincode::deserialize(&value).unwrap_or_default();
         println!("  {} -> {}", node_id, label);
-        count += 1;
     }
     Ok(())
 }
@@ -813,11 +797,7 @@ pub fn debug_successors_keys(
         .iterator_cf(cf, rocksdb::IteratorMode::Start);
 
     println!("\n=== First {} raw keys in 'successors' CF ===", limit);
-    let mut count = 0;
-    for item in iter {
-        if count >= limit {
-            break;
-        }
+    for item in iter.take(limit) {
         let (key, _) = item?;
         if let Some(sep_pos) = key.iter().position(|&b| b == KEY_SEPARATOR) {
             let node_part = String::from_utf8_lossy(&key[..sep_pos]);
@@ -829,7 +809,6 @@ pub fn debug_successors_keys(
         } else {
             println!("  (no separator found) | key bytes: {:?}", key);
         }
-        count += 1;
     }
     Ok(())
 }

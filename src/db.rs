@@ -1,6 +1,9 @@
 use rocksdb::{ColumnFamilyDescriptor, DB, Options};
 use std::sync::Arc;
 
+/// Default store path, used only by the ignored real-DB smoke/repro tests; live
+/// runs take the path from the dataset config (`db_path`).
+#[allow(dead_code)]
 pub const ROCKS_DB_PATH: &str = "./data/rocksdb";
 
 pub const CF_NODES: &str = "nodes";

@@ -76,11 +76,10 @@ fn update_label(label_map: &mut HashMap<String, String>, id: &str, label: Option
         return;
     }
     let entry = label_map.entry(id.to_string()).or_default();
-    if let Some(label) = label {
-        if !label.is_empty() && (entry.is_empty() || label.len() < entry.len()) {
+    if let Some(label) = label
+        && !label.is_empty() && (entry.is_empty() || label.len() < entry.len()) {
             *entry = label.to_string();
         }
-    }
 }
 
 pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats, Box<dyn std::error::Error>> {
@@ -202,11 +201,11 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats, Box<dyn 
 
         successor_map
             .entry(raw.source.clone())
-            .or_insert_with(HashSet::new)
+            .or_default()
             .insert(raw.target.clone());
         predecessor_map
             .entry(raw.target.clone())
-            .or_insert_with(HashSet::new)
+            .or_default()
             .insert(raw.source.clone());
 
         // source -> target direction

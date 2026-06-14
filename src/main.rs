@@ -39,6 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn run_import(cfg: &DatasetConfig) -> Result<(), Box<dyn std::error::Error>> {
+    println!("Importing dataset '{}' from {}", cfg.name, cfg.input.path);
     println!("Connecting to database at: {}", cfg.db_path);
     let database = connect_to_db(&cfg.db_path)?;
     println!("Database connection successful!");

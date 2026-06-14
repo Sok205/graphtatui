@@ -1,0 +1,16 @@
+node1	relation	node2	node1;label	node2;label
+/c/en/cat	/r/IsA	/c/en/mammal	cat	mammal
+/c/en/dog	/r/IsA	/c/en/mammal	dog	mammal
+/c/en/mammal	/r/IsA	/c/en/animal	mammal	animal
+/c/en/cat	/r/IsA	/c/en/pet	cat	pet
+/c/en/dog	/r/IsA	/c/en/pet	dog	pet
+/c/en/wolf	/r/IsA	/c/en/animal	wolf	animal
+/c/en/dog	/r/RelatedTo	/c/en/wolf	dog	wolf
+/c/en/puppy	/r/IsA	/c/en/dog	puppy	dog
+/c/en/kitten	/r/IsA	/c/en/cat	kitten	cat
+/c/en/bird	/r/IsA	/c/en/animal	bird	animal
+/c/en/fish	/r/IsA	/c/en/animal	fish	animal
+/c/en/pet	/r/RelatedTo	/c/en/animal	pet	animal
+/c/en/cat	/r/RelatedTo	/c/en/dog	cat	dog
+/c/en/tail	/r/PartOf	/c/en/cat	tail	cat
+/c/en/tail	/r/PartOf	/c/en/dog	tail	dog

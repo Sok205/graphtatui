@@ -197,11 +197,10 @@ impl App {
         if self.input_mode != InputMode::Navigating {
             return;
         }
-        if let Some(i) = self.query_list_state.selected() {
-            if i > 0 {
+        if let Some(i) = self.query_list_state.selected()
+            && i > 0 {
                 self.query_list_state.select(Some(i - 1));
             }
-        }
     }
 
     /// Move selection down.
@@ -209,11 +208,10 @@ impl App {
         if self.input_mode != InputMode::Navigating {
             return;
         }
-        if let Some(i) = self.query_list_state.selected() {
-            if i + 1 < self.query_items.len() {
+        if let Some(i) = self.query_list_state.selected()
+            && i + 1 < self.query_items.len() {
                 self.query_list_state.select(Some(i + 1));
             }
-        }
     }
 
     /// Move cursor in input buffer.

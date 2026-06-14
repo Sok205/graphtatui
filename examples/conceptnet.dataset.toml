@@ -1,0 +1,23 @@
+# Example config for a ConceptNet CSV assertions export.
+# ConceptNet's assertions file is tab-separated with columns:
+#   uri  relation  start  end  metadata-json
+# Map start/end onto source/target. Labels are not separate columns here, so
+# the node ids (e.g. /c/en/dog) double as their own labels.
+
+name = "conceptnet"
+db_path = "./data/conceptnet-rocksdb"
+
+[input]
+path = "./data/conceptnet-assertions.csv"
+delimiter = "\t"
+has_header = false
+
+[columns]
+# 0-based indices into the assertions row.
+relation = 1
+source = 2
+target = 3
+
+[id]
+# The assertion URI (column 0) makes each row's triple id unique.
+dedup_columns = [0]

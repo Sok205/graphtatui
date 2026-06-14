@@ -230,11 +230,7 @@ fn execute_query(
             let iter = repo
                 .db_handle()
                 .iterator_cf(cf, rocksdb::IteratorMode::Start);
-            let mut count = 0;
-            for item in iter {
-                if count >= limit {
-                    break;
-                }
+            for item in iter.take(limit) {
                 let (key, value) = item?;
                 let nid = String::from_utf8_lossy(&key);
                 let raw: String = bincode::deserialize(&value).unwrap_or_default();
@@ -243,7 +239,6 @@ fn execute_query(
                     label,
                     id: nid.to_string(),
                 });
-                count += 1;
             }
             format!("First {} nodes", limit)
         }
@@ -256,11 +251,7 @@ fn execute_query(
             let iter = repo
                 .db_handle()
                 .iterator_cf(cf, rocksdb::IteratorMode::Start);
-            let mut count = 0;
-            for item in iter {
-                if count >= limit {
-                    break;
-                }
+            for item in iter.take(limit) {
                 let (key, _) = item?;
                 if let Some(sep_pos) = key.iter().position(|&b| b == KEY_SEPARATOR) {
                     let node_part = String::from_utf8_lossy(&key[..sep_pos]);
@@ -274,7 +265,6 @@ fn execute_query(
                         id: String::new(),
                     });
                 }
-                count += 1;
             }
             format!("First {} raw keys in 'successors'", limit)
         }
@@ -337,7 +327,7 @@ fn execute_query(
             rows = nodes
                 .iter()
                 .map(|e| {
-                    let label = queries::get_node_label(repo, &e).unwrap_or_else(|| e.clone());
+                    let label = queries::get_node_label(repo, e).unwrap_or_else(|| e.clone());
                     ResultRow {
                         label,
                         id: e.clone(),
@@ -362,7 +352,7 @@ fn execute_query(
             rows = nodes
                 .iter()
                 .map(|e| {
-                    let label = queries::get_node_label(repo, &e).unwrap_or_else(|| e.clone());
+                    let label = queries::get_node_label(repo, e).unwrap_or_else(|| e.clone());
                     ResultRow {
                         label,
                         id: e.clone(),
@@ -373,7 +363,7 @@ fn execute_query(
         }
         Query::Related => {
             let parts: Vec<&str> = raw_input.split_whitespace().collect();
-            let node1_id = parts.get(0).ok_or("no node1_id found")?;
+            let node1_id = parts.first().ok_or("no node1_id found")?;
             let node2_id = parts.get(1).ok_or("no node2_id found")?;
 
             match queries::check_relation(repo, node1_id, node2_id)? {
@@ -382,7 +372,7 @@ fn execute_query(
                         .iter()
                         .map(|e| {
                             let label =
-                                queries::get_node_label(repo, &e).unwrap_or_else(|| e.clone());
+                                queries::get_node_label(repo, e).unwrap_or_else(|| e.clone());
                             ResultRow {
                                 label,
                                 id: e.clone(),
