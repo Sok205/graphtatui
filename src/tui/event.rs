@@ -451,7 +451,13 @@ fn handle_explorer_navigating(app: &mut App, key: KeyEvent) {
         KeyCode::Char('s') => app.toggle_stats(),
         KeyCode::Char('M') => app.toggle_minimap(),
         KeyCode::Char('t') => app.cycle_theme(),
+        // Esc backs out: close the stats panel first, otherwise frame the whole
+        // graph again (the reflexive "get me out of this drill-in").
         KeyCode::Esc if app.show_stats => app.show_stats = false,
+        KeyCode::Esc => {
+            app.explorer.reset_view();
+            app.explorer.status = "Reset to overview".into();
+        }
         KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down => pan_with_key(app, key.code),
         KeyCode::Char('x') => {
             if let Some(sel) = app.explorer.ws.selected().cloned() {

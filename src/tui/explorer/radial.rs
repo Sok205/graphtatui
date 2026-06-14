@@ -118,8 +118,8 @@ mod tests {
         let adj = vec![vec![1, 2, 3, 4], vec![0], vec![0], vec![0], vec![0]];
         let pos = layout(5, &dist, &adj, 10.0);
         // All leaves on the same ring radius.
-        for i in 1..5 {
-            assert!((radius(pos[i]) - 10.0).abs() < 1e-3, "leaf {i} off ring");
+        for (i, p) in pos.iter().enumerate().take(5).skip(1) {
+            assert!((radius(*p) - 10.0).abs() < 1e-3, "leaf {i} off ring");
         }
         // And distinct positions (spread out), not clumped.
         for i in 1..5 {

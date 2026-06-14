@@ -359,7 +359,7 @@ fn render_help_overlay(frame: &mut Frame, app: &App, theme: &Theme) {
         ("p", "pin / unpin selected node"),
         ("+ / -  scroll", "zoom (detail tiers: overview→ring)"),
         ("arrows", "pan"),
-        ("0", "reset view (overview)"),
+        ("0 / Esc", "reset view (overview)"),
         ("s", "stats dashboard"),
         ("M", "toggle minimap"),
         ("t", "cycle theme"),
@@ -587,7 +587,10 @@ fn render_input_bar(frame: &mut Frame, area: Rect, app: &App) {
     let content = if editing {
         format!("> {}", app.input_buffer)
     } else if app.input_buffer.is_empty() {
-        "Press Enter to enter input mode".to_string()
+        match app.selected_query() {
+            Some(q) => format!("Enter to type — expects {}", query_arg_hint(&q.query)),
+            None => "Press Enter to enter input mode".to_string(),
+        }
     } else {
         format!("  {}", app.input_buffer)
     };
@@ -1032,7 +1035,15 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
         let label_col = theme.text;
         let label_mod = theme.label_modifier;
         let pulse_col = theme.pulse;
+        let accent_col = theme.accent;
         let anim_frame = app.anim_frame;
+
+        // The focus (radial centre) gets a static accent ring; the cursor
+        // (selection) gets the breathing halo. They coincide right after an
+        // expand/seed, and diverge once you move the cursor with j/k — the ring
+        // shows where the layout is still anchored.
+        let focus_pt = app.explorer.focus().and_then(pt);
+        let show_focus_ring = focus_pt.is_some() && app.explorer.focus() != selected;
 
         let canvas = Canvas::default()
             .block(canvas_block)
@@ -1088,8 +1099,20 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
                         color: super_col,
                     });
                 }
+                // Static ring at the layout's anchor (focus), when it differs
+                // from the cursor.
+                if let Some((fx, fy)) = focus_pt
+                    && show_focus_ring
+                {
+                    ctx.draw(&Circle {
+                        x: fx,
+                        y: fy,
+                        radius: halo_r * 0.8,
+                        color: accent_col,
+                    });
+                }
                 if let Some((sx, sy)) = sel_pt {
-                    // Breathing halo so the eye locks onto the focus.
+                    // Breathing halo so the eye locks onto the cursor.
                     let pr = crate::tui::theme::pulse_radius(halo_r, anim_frame);
                     ctx.draw(&Circle {
                         x: sx,
@@ -1216,9 +1239,15 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
     }
 
     // Status bar
+    let focus_note = app
+        .explorer
+        .focus()
+        .map(|f| format!("  |  focus: {}", abbrev(ws.label(f).unwrap_or(f.0.as_str()))))
+        .unwrap_or_default();
     let status = format!(
-        " {}  |  {} nodes / {} edges  |  click open · e/i/b expand · scroll/±/0 zoom · arrows pan · / search · ? help · q quit",
+        " {}{}  |  {} nodes / {} edges  |  click open · e/i/b expand · scroll/±/0 zoom · Esc overview · ? help · q quit",
         app.explorer.status,
+        focus_note,
         ws.node_count(),
         ws.edge_count(),
     );
@@ -1230,6 +1259,20 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
 /// Trim a relation id like `/r/RelatedTo` down to its short form `RelatedTo`.
 fn short_relation(relation: &str) -> &str {
     relation.rsplit('/').next().unwrap_or(relation)
+}
+
+/// What argument a query expects, shown as a hint in the input bar.
+fn query_arg_hint(q: &crate::queries::Query) -> &'static str {
+    use crate::queries::Query::*;
+    match q {
+        Successors | CountSuccessors | Predecessors | CountPredecessors | Neighbors
+        | CountNeighbors | Grandchildren | Grandparents | FindSimilar => "a node id",
+        Related => "two node ids (node1 node2)",
+        DebugNodes | DebugKeys => "a row limit (number)",
+        Rename => "old-id new-id new-label",
+        CountNodes | CountNoSuccessors | CountNoPredecessors | MostNeighbors
+        | CountSingleNeighbor => "no argument — just Enter",
+    }
 }
 
 /// Truncate a string to `max` chars with an ellipsis.

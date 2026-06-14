@@ -172,10 +172,6 @@ impl App {
                 query: Query::MostNeighbors,
             },
             QueryItem {
-                label: "rename".into(),
-                query: Query::Rename,
-            },
-            QueryItem {
                 label: "find-similar".into(),
                 query: Query::FindSimilar,
             },
