@@ -67,6 +67,44 @@ dedup_columns = ["source"]        # optional: extra columns folded into the trip
 Only `source`, `relation`, and `target` are required. Example configs live in
 [`examples/`](examples/).
 
+## A real dataset: YAGO3-10
+
+The bundled `examples/demo.tsv` is tiny (11 nodes) — fine for a smoke test, but
+to see the explorer do real work, point it at [YAGO3-10][yago] (a subset of the
+YAGO knowledge base: people, places, awards, teams). It's a single
+tab-separated `head <tab> relation <tab> tail` file with no header, so it maps
+straight onto column indices.
+
+```bash
+./examples/fetch-yago3-10.sh    # downloads ~49 MB into ./data/yago3-10/
+graphtatui --config examples/yago3-10.dataset.toml import
+graphtatui --config examples/yago3-10.dataset.toml tui   # seed e.g. Albert_Einstein, then e/i/b
+```
+
+Import on a laptop (release build):
+
+| Metric | Value |
+|--------|-------|
+| Triples imported | 1,079,040 (0 failed) |
+| Unique nodes | 123,143 |
+| Relation types | 37 |
+| Import + compaction | ~22 s (~60k rows/s) |
+| DB on disk | 172 MiB |
+
+```
+$ graphtatui --config examples/yago3-10.dataset.toml query neighbors Albert_Einstein --relation graduatedFrom
+=== Query: find_neighbors(Albert_Einstein) ===
+Found 1 neighbor(s):
+  ETH_Zurich  ETH_Zurich
+
+$ graphtatui --config examples/yago3-10.dataset.toml traverse Albert_Einstein influences 2
+=== Query: traverse(Albert_Einstein, influences, 2) ===
+Found 205 node(s) at distance 2:
+  Carl_Jung ... Friedrich_Nietzsche ... Erwin_Schrödinger ...
+```
+
+[yago]: https://github.com/TimDettmers/ConvE
+
 ## Queries
 
 ```
