@@ -852,6 +852,77 @@ pub fn get_degree(repo: &GraphRepository, node_id: &str) -> Option<NodeDegree> {
     bincode::deserialize(&value).ok()
 }
 
+/// Per-relation count of distinct out- and in-neighbours for one node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationCounts {
+    pub relation: String,
+    /// Distinct successors reached via this relation.
+    pub out: u64,
+    /// Distinct predecessors reached via this relation.
+    pub in_: u64,
+}
+
+/// Full per-relation breakdown for a node: for every relation type incident to
+/// the node, the number of distinct out- and in-neighbours. Two ordered prefix
+/// scans (successors + predecessors), bucketing distinct targets per relation —
+/// so a target linked via two relations counts under each.
+pub fn relation_breakdown(
+    repo: &GraphRepository,
+    node_id: &str,
+) -> Result<Vec<RelationCounts>, Box<dyn std::error::Error>> {
+    let out = distinct_targets_by_relation(repo, CF_SUCCESSORS, node_id)?;
+    let inc = distinct_targets_by_relation(repo, CF_PREDECESSORS, node_id)?;
+
+    let mut relations: HashMap<String, (u64, u64)> = HashMap::new();
+    for (rel, targets) in out {
+        relations.entry(rel).or_default().0 = targets.len() as u64;
+    }
+    for (rel, targets) in inc {
+        relations.entry(rel).or_default().1 = targets.len() as u64;
+    }
+
+    Ok(relations
+        .into_iter()
+        .map(|(relation, (out, in_))| RelationCounts { relation, out, in_ })
+        .collect())
+}
+
+/// Scan one adjacency CF for `node_id`, grouping distinct neighbour targets by
+/// relation. Unlike [`find_successors`] (which keeps one edge per target), this
+/// keeps a target under every relation it is reached through.
+fn distinct_targets_by_relation(
+    repo: &GraphRepository,
+    cf_name: &str,
+    node_id: &str,
+) -> Result<HashMap<String, HashSet<String>>, Box<dyn std::error::Error>> {
+    let cf = repo
+        .db_handle()
+        .cf_handle(cf_name)
+        .ok_or("adjacency column family not found")?;
+
+    let mut prefix_bytes: Vec<u8> = node_id.as_bytes().to_vec();
+    prefix_bytes.push(KEY_SEPARATOR);
+
+    let iter = repo.db_handle().iterator_cf(
+        cf,
+        rocksdb::IteratorMode::From(&prefix_bytes, rocksdb::Direction::Forward),
+    );
+
+    let mut by_relation: HashMap<String, HashSet<String>> = HashMap::new();
+    for item in iter {
+        let (key, value_bytes) = item?;
+        if !key.starts_with(&prefix_bytes) {
+            break;
+        }
+        let edge: Edge = bincode::deserialize(&value_bytes)?;
+        by_relation
+            .entry(edge.relation)
+            .or_default()
+            .insert(edge.target.0);
+    }
+    Ok(by_relation)
+}
+
 /// Like [`find_successors`] but stops after `limit` distinct neighbours.
 pub fn find_successors_limited(
     repo: &GraphRepository,
@@ -1025,5 +1096,61 @@ mod tests {
         let repo = fixture("succlim");
         assert_eq!(find_successors_limited(&repo, "a", 3).unwrap().len(), 3);
         assert_eq!(find_successors_limited(&repo, "a", 100).unwrap().len(), 5);
+    }
+
+    /// Fixture where "a" has two outgoing relations (IsA: b,c; PartOf: d) and one
+    /// incoming relation (HasA: e -> a). Edges stored in successors/predecessors.
+    fn breakdown_fixture(tag: &str) -> GraphRepository {
+        let path = std::env::temp_dir().join(format!("gt-brk-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let db = connect_to_db(path.to_str().unwrap()).unwrap();
+        {
+            let cf_succ = db.cf_handle(CF_SUCCESSORS).unwrap();
+            for (tid, rel, tgt) in [
+                (1u64, "/r/IsA", "b"),
+                (2, "/r/IsA", "c"),
+                (3, "/r/PartOf", "d"),
+            ] {
+                let edge = Edge {
+                    triple_id: TripleId(tid),
+                    target: NodeId(tgt.into()),
+                    relation: rel.into(),
+                };
+                db.put_cf(cf_succ, succ_key("a", tid), bincode::serialize(&edge).unwrap())
+                    .unwrap();
+            }
+            // Predecessor edge: e -HasA-> a, stored under a's predecessor prefix
+            // with the edge target pointing back at the neighbour ("e").
+            let cf_pred = db.cf_handle(CF_PREDECESSORS).unwrap();
+            let edge = Edge {
+                triple_id: TripleId(4),
+                target: NodeId("e".into()),
+                relation: "/r/HasA".into(),
+            };
+            db.put_cf(cf_pred, succ_key("a", 4), bincode::serialize(&edge).unwrap())
+                .unwrap();
+        }
+        GraphRepository::new(db)
+    }
+
+    #[test]
+    fn relation_breakdown_counts_distinct_neighbours_per_relation() {
+        let repo = breakdown_fixture("brk");
+        let mut rows = relation_breakdown(&repo, "a").unwrap();
+        rows.sort_by(|x, y| x.relation.cmp(&y.relation));
+        assert_eq!(
+            rows,
+            vec![
+                RelationCounts { relation: "/r/HasA".into(), out: 0, in_: 1 },
+                RelationCounts { relation: "/r/IsA".into(), out: 2, in_: 0 },
+                RelationCounts { relation: "/r/PartOf".into(), out: 1, in_: 0 },
+            ]
+        );
+    }
+
+    #[test]
+    fn relation_breakdown_empty_for_isolated_node() {
+        let repo = breakdown_fixture("brkiso");
+        assert!(relation_breakdown(&repo, "zzz").unwrap().is_empty());
     }
 }
