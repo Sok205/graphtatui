@@ -221,6 +221,11 @@ impl App {
             self.explorer.status = "Select a node first (j/k)".into();
             return;
         };
+        // Super-nodes have no DB record — expand them with `e` instead.
+        if self.explorer.is_super(&node) {
+            self.explorer.status = "Group node — press e to expand it".into();
+            return;
+        }
         let id = node.0.clone();
         let label = self
             .explorer

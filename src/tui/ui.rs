@@ -5,7 +5,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::canvas::{Canvas, Circle, Line as CanvasLine, Points};
+use ratatui::widgets::canvas::{Canvas, Circle, Line as CanvasLine, Points, Rectangle};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
 
 const TITLE_BAR_HEIGHT: u16 = 3;
@@ -253,6 +253,7 @@ fn render_help_overlay(frame: &mut Frame, app: &App) {
     let explorer: &[(&str, &str)] = &[
         ("/", "search for a node to seed"),
         ("e / i / b", "expand out / in / both"),
+        ("e / Enter on ▣", "open a collapsed group (super-node)"),
         ("j / k  ↑ / ↓", "select prev / next node"),
         ("Enter", "inspect node (Tab: neighbors→hop)"),
         ("x", "dismiss selected node"),
@@ -774,6 +775,10 @@ fn render_explorer(frame: &mut Frame, app: &App) {
             ws.nodes()
                 .iter()
                 .filter_map(|n| {
+                    // Super-nodes are drawn as boxes in their own layer.
+                    if app.explorer.is_super(&n.id) {
+                        return None;
+                    }
                     let lod = app.explorer.lod_for(&n.id);
                     if matches!(lod, NodeLod::Hidden) {
                         return None;
@@ -820,7 +825,9 @@ fn render_explorer(frame: &mut Frame, app: &App) {
             ws.nodes()
                 .iter()
                 .filter_map(|n| {
-                    if !matches!(app.explorer.lod_for(&n.id), NodeLod::Full | NodeLod::Focus) {
+                    if app.explorer.is_super(&n.id)
+                        || !matches!(app.explorer.lod_for(&n.id), NodeLod::Full | NodeLod::Focus)
+                    {
                         return None;
                     }
                     let (x, y) = pt(&n.id)?;
@@ -832,6 +839,9 @@ fn render_explorer(frame: &mut Frame, app: &App) {
             ws.nodes()
                 .iter()
                 .filter_map(|n| {
+                    if app.explorer.is_super(&n.id) {
+                        return None;
+                    }
                     let (x, y) = pt(&n.id)?;
                     in_view((x, y))
                         .then(|| (x, y, abbrev(ws.label(&n.id).unwrap_or(n.id.0.as_str()))))
@@ -869,6 +879,27 @@ fn render_explorer(frame: &mut Frame, app: &App) {
                 in_view((x, y)).then(|| (x, y, format!("+{n}")))
             })
             .collect();
+
+        // Super-nodes (collapsed relation groups): drawn as boxes with an
+        // always-on "▣ rel ×N" label, regardless of the label budget.
+        let super_pts: Vec<(f64, f64, String)> = {
+            use crate::tui::explorer::lod::NodeLod;
+            ws.nodes()
+                .iter()
+                .filter_map(|n| {
+                    if !app.explorer.is_super(&n.id)
+                        || matches!(app.explorer.lod_for(&n.id), NodeLod::Hidden)
+                    {
+                        return None;
+                    }
+                    let (x, y) = pt(&n.id)?;
+                    in_view((x, y)).then(|| {
+                        (x, y, ws.label(&n.id).unwrap_or(n.id.0.as_str()).to_string())
+                    })
+                })
+                .collect()
+        };
+        let super_r = (node_r * 1.3).max(view_span * 0.02);
 
         let canvas = Canvas::default()
             .block(canvas_block)
@@ -914,6 +945,16 @@ fn render_explorer(frame: &mut Frame, app: &App) {
                         }
                     }
                 }
+                // Super-nodes: a distinct box so they don't read as a real node.
+                for (x, y, _) in &super_pts {
+                    ctx.draw(&Rectangle {
+                        x: x - super_r,
+                        y: y - super_r,
+                        width: super_r * 2.0,
+                        height: super_r * 2.0,
+                        color: Color::LightMagenta,
+                    });
+                }
                 if let Some((sx, sy)) = sel_pt {
                     ctx.draw(&Circle {
                         x: sx,
@@ -932,6 +973,19 @@ fn render_explorer(frame: &mut Frame, app: &App) {
                         *x,
                         *y,
                         Span::styled(label.clone(), Style::new().fg(Color::White)),
+                    );
+                }
+                // Always label super-nodes (▣ rel ×N), regardless of label budget.
+                for (x, y, label) in &super_pts {
+                    ctx.print(
+                        *x,
+                        *y,
+                        Span::styled(
+                            label.clone(),
+                            Style::new()
+                                .fg(Color::LightMagenta)
+                                .add_modifier(Modifier::BOLD),
+                        ),
                     );
                 }
                 for (x, y, badge) in &badge_pts {

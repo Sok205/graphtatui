@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod aggregate;
 pub mod density;
 pub mod layout;
 pub mod lod;
@@ -9,7 +10,7 @@ pub mod radial;
 use std::collections::{HashMap, HashSet};
 
 use crate::db::GraphRepository;
-use crate::models::{Edge, NodeId, TripleId};
+use crate::models::{NodeId, TripleId};
 use crate::queries;
 use palette::RelationPalette;
 
@@ -129,6 +130,13 @@ impl WorkingSet {
         self.index.get(id).map(|&i| self.nodes[i].label.as_str())
     }
 
+    /// Replace a node's label (used to update a super-node's `×N` count).
+    pub fn set_label(&mut self, id: &NodeId, label: impl Into<String>) {
+        if let Some(&i) = self.index.get(id) {
+            self.nodes[i].label = label.into();
+        }
+    }
+
     /// Whether a node id is in the working set.
     pub fn contains_node(&self, id: &NodeId) -> bool {
         self.index.contains_key(id)
@@ -218,6 +226,9 @@ pub struct Explorer {
     /// BFS hop-distance from the focus over the working-set graph. Rebuilt on
     /// focus/topology changes, read every frame for LOD.
     distances: HashMap<NodeId, u32>,
+    /// Metadata for synthetic super-nodes (relation-aggregated neighbour groups),
+    /// keyed by their synthetic node id.
+    supers: HashMap<NodeId, aggregate::SuperMeta>,
 }
 
 // Start hot enough that a node can travel a full ideal-edge-length per step
@@ -258,6 +269,7 @@ impl Explorer {
             palette,
             focus: None,
             distances: HashMap::new(),
+            supers: HashMap::new(),
         }
     }
 
@@ -307,33 +319,41 @@ impl Explorer {
         Some(node)
     }
 
-    /// Expand the selected node's neighbours in `dir`, degree-guarded and capped
-    /// at the expand limit. Returns `true` if the node had more neighbours than
-    /// the cap (the view was truncated).
+    /// Expand the selected node's neighbours in `dir`. Neighbours are grouped by
+    /// relation: small groups are added as individual nodes; any relation with
+    /// more than [`aggregate::SUPER_THRESHOLD`] neighbours collapses into a
+    /// single expandable super-node, so a high-degree hub never enumerates all of
+    /// its neighbours. Returns `true` if any group was collapsed.
     pub fn expand_selected(&mut self, repo: &GraphRepository, dir: Dir) -> bool {
         let Some(center) = self.ws.selected().cloned() else {
             self.status = "Nothing selected to expand".to_string();
             return false;
         };
-        let limit = self.expand_limit;
-        let degree = queries::get_degree(repo, &center.0);
-        let mut truncated = false;
-
-        if matches!(dir, Dir::Out | Dir::Both) {
-            if let Some(d) = degree {
-                truncated |= d.successor_count as usize > limit;
-            }
-            let edges =
-                queries::find_successors_limited(repo, &center.0, limit).unwrap_or_default();
-            self.absorb(repo, &center, edges, false);
+        // Super-nodes expand differently — materialise members, not neighbours.
+        if self.is_super(&center) {
+            self.expand_super(repo, &center);
+            return false;
         }
-        if matches!(dir, Dir::In | Dir::Both) {
-            if let Some(d) = degree {
-                truncated |= d.predecessor_count as usize > limit;
-            }
-            let edges =
-                queries::find_predecessors_limited(repo, &center.0, limit).unwrap_or_default();
-            self.absorb(repo, &center, edges, true);
+
+        // Per-relation counts come from a cheap prefix scan; no member fetch for
+        // collapsed groups, so a 10k-degree hub stays cheap.
+        let counts = queries::relation_breakdown(repo, &center.0).unwrap_or_default();
+        let (collapse, individual) = aggregate::plan_groups(
+            &counts,
+            dir,
+            aggregate::SUPER_THRESHOLD,
+            aggregate::INDIVIDUAL_BUDGET,
+        );
+        let collapsed = !collapse.is_empty();
+
+        for g in individual {
+            let members =
+                queries::neighbors_by_relation_dir(repo, &center.0, &g.relation, g.outgoing)
+                    .unwrap_or_default();
+            self.absorb_members(repo, &center, &g.relation, g.outgoing, members);
+        }
+        for g in collapse {
+            self.add_super(repo, &center, &g.relation, g.outgoing, g.count);
         }
 
         self.status = if self.ws.is_full() {
@@ -341,55 +361,199 @@ impl Explorer {
                 "Working set full ({} nodes) — dismiss nodes with x to load more",
                 self.ws.node_count()
             )
-        } else if truncated {
-            format!("Expanded '{}' (capped at {})", center.0, limit)
+        } else if collapsed {
+            format!("Expanded '{}' (large groups collapsed — select ▣ then e)", center.0)
         } else {
             format!("Expanded '{}'", center.0)
         };
         // Expanding a node re-centres the view on it (radial layout + LOD).
         self.focus = Some(center);
         self.refocus();
-        truncated
+        collapsed
     }
 
-    /// Merge one expansion batch into the working set. `incoming` flips edge
-    /// orientation: predecessor edges run neighbour -> center.
-    fn absorb(
+    /// Whether a working-set node is a synthetic super-node.
+    pub fn is_super(&self, id: &NodeId) -> bool {
+        aggregate::is_super_id(id)
+    }
+
+    /// Materialise the next page of a super-node's members into real nodes,
+    /// shrinking (or removing) the super-node.
+    pub fn expand_super(&mut self, repo: &GraphRepository, super_id: &NodeId) {
+        let Some(meta) = self.supers.get(super_id).cloned() else {
+            return;
+        };
+        let members =
+            queries::neighbors_by_relation_dir(repo, &meta.parent.0, &meta.relation, meta.outgoing)
+                .unwrap_or_default();
+        let total = members.len();
+
+        let mut added = 0usize;
+        for m in members {
+            if added >= self.expand_limit {
+                break;
+            }
+            let nid = NodeId(m);
+            if nid == meta.parent || self.ws.contains_node(&nid) {
+                continue;
+            }
+            self.add_member(repo, &meta.parent, &meta.relation, meta.outgoing, nid);
+            added += 1;
+        }
+
+        // Remaining = all members minus those now loaded as real nodes.
+        let loaded = self.count_loaded_group(&meta.parent, &meta.relation, meta.outgoing);
+        let remaining = total.saturating_sub(loaded);
+        if remaining == 0 {
+            self.ws.remove_node(super_id);
+            self.supers.remove(super_id);
+            let short = meta.relation.rsplit('/').next().unwrap_or(&meta.relation);
+            self.status = format!("Expanded group '{short}' ({total} members)");
+        } else {
+            if let Some(m) = self.supers.get_mut(super_id) {
+                m.remaining = remaining;
+            }
+            let label = aggregate::super_label(&meta.relation, remaining, &meta.sample);
+            self.ws.set_label(super_id, label.clone());
+            self.status = format!("Materialised {added} — {label} left");
+        }
+        self.focus = Some(meta.parent);
+        self.refocus();
+    }
+
+    /// Add a single aggregated member node + its synthetic edge to/from `center`.
+    fn add_member(
         &mut self,
         repo: &GraphRepository,
         center: &NodeId,
-        edges: Vec<Edge>,
-        incoming: bool,
+        relation: &str,
+        outgoing: bool,
+        member: NodeId,
     ) {
-        for e in edges {
-            let neighbour = e.target;
-            let label =
-                queries::get_node_label(repo, &neighbour.0).unwrap_or_else(|| neighbour.0.clone());
-            self.ws.add_node(neighbour.clone(), label);
-            if !self.positions.contains_key(&neighbour) {
-                let base = self
-                    .positions
-                    .get(center)
-                    .copied()
-                    .unwrap_or(layout::Vec2::new(0.0, 0.0));
-                let off = seed_offset(self.positions.len());
-                self.positions.insert(
-                    neighbour.clone(),
-                    layout::Vec2::new(base.x + off.x, base.y + off.y),
-                );
+        let label =
+            queries::get_node_label(repo, &member.0).unwrap_or_else(|| member.0.clone());
+        self.ws.add_node(member.clone(), label);
+        self.place_near(center, &member);
+        let (source, target) = if outgoing {
+            (center.clone(), member.clone())
+        } else {
+            (member.clone(), center.clone())
+        };
+        let tid = aggregate::member_edge_tid(&source.0, relation, &target.0);
+        self.ws.add_edge(EdgeView {
+            triple_id: TripleId(tid),
+            source,
+            target,
+            relation: relation.to_string(),
+        });
+    }
+
+    /// Add a batch of individual members for one (relation, direction) group.
+    fn absorb_members(
+        &mut self,
+        repo: &GraphRepository,
+        center: &NodeId,
+        relation: &str,
+        outgoing: bool,
+        members: Vec<String>,
+    ) {
+        for m in members {
+            let nid = NodeId(m);
+            if nid == *center {
+                continue;
             }
-            let (source, target) = if incoming {
-                (neighbour, center.clone())
+            self.add_member(repo, center, relation, outgoing, nid);
+        }
+    }
+
+    /// Add (or refresh) a super-node for a collapsed relation group. A few member
+    /// names are sampled (cheap, capped scan) so the label says what's inside.
+    fn add_super(
+        &mut self,
+        repo: &GraphRepository,
+        center: &NodeId,
+        relation: &str,
+        outgoing: bool,
+        count: usize,
+    ) {
+        // Subtract members already loaded individually so the count is honest.
+        let loaded = self.count_loaded_group(center, relation, outgoing);
+        let remaining = count.saturating_sub(loaded);
+        if remaining == 0 {
+            return;
+        }
+        let sample: Vec<String> =
+            queries::sample_neighbors_by_relation_dir(repo, &center.0, relation, outgoing, 3)
+                .unwrap_or_default()
+                .iter()
+                .map(|id| queries::get_node_label(repo, id).unwrap_or_else(|| id.clone()))
+                .collect();
+        let sid = aggregate::super_id(&center.0, relation, outgoing);
+        let label = aggregate::super_label(relation, remaining, &sample);
+        if self.ws.contains_node(&sid) {
+            self.ws.set_label(&sid, label);
+        } else {
+            self.ws.add_node(sid.clone(), label);
+            self.place_near(center, &sid);
+            let (source, target) = if outgoing {
+                (center.clone(), sid.clone())
             } else {
-                (center.clone(), neighbour)
+                (sid.clone(), center.clone())
             };
+            let tid = aggregate::super_edge_tid(&sid);
             self.ws.add_edge(EdgeView {
-                triple_id: e.triple_id,
+                triple_id: TripleId(tid),
                 source,
                 target,
-                relation: e.relation,
+                relation: relation.to_string(),
             });
         }
+        self.supers.insert(
+            sid,
+            aggregate::SuperMeta {
+                parent: center.clone(),
+                relation: relation.to_string(),
+                outgoing,
+                remaining,
+                sample,
+            },
+        );
+    }
+
+    /// Count distinct real (non-super) members of `center` already loaded for one
+    /// (relation, direction) group.
+    fn count_loaded_group(&self, center: &NodeId, relation: &str, outgoing: bool) -> usize {
+        let mut set = std::collections::HashSet::new();
+        for e in self.ws.edges() {
+            if e.relation != relation {
+                continue;
+            }
+            let (c, other) = if outgoing {
+                (&e.source, &e.target)
+            } else {
+                (&e.target, &e.source)
+            };
+            if c == center && !aggregate::is_super_id(other) {
+                set.insert(other.0.clone());
+            }
+        }
+        set.len()
+    }
+
+    /// Seed a new node's layout position near `center` so it doesn't start at the
+    /// origin on top of the focus.
+    fn place_near(&mut self, center: &NodeId, node: &NodeId) {
+        if self.positions.contains_key(node) {
+            return;
+        }
+        let base = self
+            .positions
+            .get(center)
+            .copied()
+            .unwrap_or(layout::Vec2::new(0.0, 0.0));
+        let off = seed_offset(self.positions.len());
+        self.positions
+            .insert(node.clone(), layout::Vec2::new(base.x + off.x, base.y + off.y));
     }
 
     /// Advance the force-directed layout by one iteration, then cool down.
@@ -513,6 +677,7 @@ impl Explorer {
     /// rebuild distances + radial layout.
     pub fn dismiss(&mut self, id: &NodeId) {
         self.ws.remove_node(id);
+        self.supers.remove(id);
         if self.focus.as_ref() == Some(id) {
             self.focus = self.ws.selected().cloned();
         }
@@ -662,6 +827,90 @@ mod tests {
             target: NodeId(tgt.into()),
             relation: "/r/RelatedTo".into(),
         }
+    }
+
+    /// Temp DB where "hub" has `n` outgoing neighbours via one relation, stored
+    /// in the successors CF (enough for relation_breakdown to count them).
+    fn hub_fixture(tag: &str, n: usize) -> GraphRepository {
+        use crate::db::CF_SUCCESSORS;
+        use crate::models::{Edge, KEY_SEPARATOR};
+        let path = std::env::temp_dir().join(format!("gt-hub-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let db = connect_to_db(path.to_str().unwrap()).unwrap();
+        let cf = db.cf_handle(CF_SUCCESSORS).unwrap();
+        for i in 0..n {
+            let tid = i as u64 + 1;
+            let mut key = b"hub".to_vec();
+            key.push(KEY_SEPARATOR);
+            key.extend_from_slice(&bincode::serialize(&TripleId(tid)).unwrap());
+            let e = Edge {
+                triple_id: TripleId(tid),
+                target: NodeId(format!("t{i}")),
+                relation: "/r/knows".into(),
+            };
+            db.put_cf(cf, key, bincode::serialize(&e).unwrap()).unwrap();
+        }
+        GraphRepository::new(db)
+    }
+
+    #[test]
+    fn large_fan_out_collapses_to_one_super_node() {
+        let repo = hub_fixture("collapse", 20); // 20 > SUPER_THRESHOLD (15)
+        let mut ex = Explorer::new();
+        ex.ws.add_node(NodeId("hub".into()), "hub");
+        ex.ws.select(NodeId("hub".into()));
+
+        ex.expand_selected(&repo, Dir::Out);
+
+        // hub + exactly one super-node, not 20 real nodes.
+        assert_eq!(ex.ws.node_count(), 2, "expected hub + 1 super");
+        let super_id = aggregate::super_id("hub", "/r/knows", true);
+        assert!(ex.ws.contains_node(&super_id));
+        assert!(ex.is_super(&super_id));
+        assert_eq!(ex.supers.get(&super_id).map(|m| m.remaining), Some(20));
+    }
+
+    #[test]
+    fn small_fan_out_stays_individual() {
+        // Build a fixture with both successors and relation_index so the small
+        // group can be materialised.
+        use crate::db::{CF_RELATION_INDEX, CF_SUCCESSORS};
+        use crate::models::{DIRECTION_OUTGOING, Edge, KEY_SEPARATOR};
+        let path = std::env::temp_dir().join(format!("gt-small-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let db = connect_to_db(path.to_str().unwrap()).unwrap();
+        let succ = db.cf_handle(CF_SUCCESSORS).unwrap();
+        let ri = db.cf_handle(CF_RELATION_INDEX).unwrap();
+        for i in 0..3 {
+            let tid = i as u64 + 1;
+            let mut k = b"hub".to_vec();
+            k.push(KEY_SEPARATOR);
+            k.extend_from_slice(&bincode::serialize(&TripleId(tid)).unwrap());
+            let e = Edge {
+                triple_id: TripleId(tid),
+                target: NodeId(format!("t{i}")),
+                relation: "/r/knows".into(),
+            };
+            db.put_cf(succ, k, bincode::serialize(&e).unwrap()).unwrap();
+            // relation_index: hub \0 rel \0 t{i} = OUTGOING
+            let mut rk = b"hub".to_vec();
+            rk.push(KEY_SEPARATOR);
+            rk.extend_from_slice(b"/r/knows");
+            rk.push(KEY_SEPARATOR);
+            rk.extend_from_slice(format!("t{i}").as_bytes());
+            db.put_cf(ri, rk, bincode::serialize(&DIRECTION_OUTGOING).unwrap())
+                .unwrap();
+        }
+        let repo = GraphRepository::new(db);
+        let mut ex = Explorer::new();
+        ex.ws.add_node(NodeId("hub".into()), "hub");
+        ex.ws.select(NodeId("hub".into()));
+
+        ex.expand_selected(&repo, Dir::Out);
+
+        // hub + 3 real nodes, no super-node.
+        assert_eq!(ex.ws.node_count(), 4);
+        assert!(ex.supers.is_empty());
     }
 
     /// Temp DB whose `degrees` CF knows only node "present".

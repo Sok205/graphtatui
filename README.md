@@ -175,6 +175,17 @@ clumping that force layouts fall into from a cold start, the positions are
 the relaxation begins already spread out and settles into an organic,
 readable node-link shape rather than a hairball.
 
+High-degree hubs are tamed by **relation aggregation**: expanding a node adds
+small relation groups as individual nodes, but any relation with more than ~15
+neighbors collapses into a single **super-node** drawn as a box, labeled with a
+sample of its contents — `▣ isAffiliatedTo ×340: Bayern, Ajax, …` — instead of
+340 nodes. Many *medium* groups collapse too: once an expansion would add more
+than ~25 individual nodes, the largest remaining groups also fold up, so a node
+with a dozen relations never floods the canvas. Counting is a prefix scan, so a
+10k-degree hub never enumerates its neighbors. Select a super-node and press
+`e`/Enter to materialize its members a page at a time (the box shrinks to
+`▣ ×290`, then disappears when emptied).
+
 Because a terminal cell is coarse, zoom is **semantic**, not just geometric:
 scrolling in tightens a *detail radius* around the focused node (overview →
 3 hops → 2 hops → focus+ring), folding far rings away. A node at the visible

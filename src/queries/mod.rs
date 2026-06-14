@@ -729,6 +729,78 @@ pub fn neighbors_by_relation(
     Ok(out)
 }
 
+/// Neighbours of `node` via `relation` in a single direction. The relation index
+/// stores both directions under `node\0relation\0other` keys (the value byte is
+/// the direction), so this keeps only entries matching `outgoing`:
+/// `DIRECTION_OUTGOING` = `node → other` (successor), `DIRECTION_INCOMING` =
+/// `other → node` (predecessor).
+pub fn neighbors_by_relation_dir(
+    repo: &GraphRepository,
+    node_id: &str,
+    relation: &str,
+    outgoing: bool,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    collect_neighbors_by_relation_dir(repo, node_id, relation, outgoing, None)
+}
+
+/// Like [`neighbors_by_relation_dir`] but stops after `limit` matches — used to
+/// cheaply sample a few member names for a collapsed super-node's label without
+/// scanning a mega-hub's entire relation group.
+pub fn sample_neighbors_by_relation_dir(
+    repo: &GraphRepository,
+    node_id: &str,
+    relation: &str,
+    outgoing: bool,
+    limit: usize,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    collect_neighbors_by_relation_dir(repo, node_id, relation, outgoing, Some(limit))
+}
+
+fn collect_neighbors_by_relation_dir(
+    repo: &GraphRepository,
+    node_id: &str,
+    relation: &str,
+    outgoing: bool,
+    limit: Option<usize>,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let cf = repo
+        .db_handle()
+        .cf_handle(CF_RELATION_INDEX)
+        .ok_or("relation index cf not found")?;
+
+    let mut prefix = node_id.as_bytes().to_vec();
+    prefix.push(KEY_SEPARATOR);
+    prefix.extend_from_slice(relation.as_bytes());
+    prefix.push(KEY_SEPARATOR);
+
+    let want = if outgoing {
+        DIRECTION_OUTGOING
+    } else {
+        DIRECTION_INCOMING
+    };
+
+    let iter = repo.db_handle().iterator_cf(
+        cf,
+        rocksdb::IteratorMode::From(&prefix, rocksdb::Direction::Forward),
+    );
+
+    let mut out = Vec::new();
+    for item in iter {
+        let (key, value) = item?;
+        if !key.starts_with(&prefix) {
+            break;
+        }
+        let dir: u8 = bincode::deserialize(&value).unwrap_or(DIRECTION_OUTGOING);
+        if dir == want {
+            out.push(String::from_utf8_lossy(&key[prefix.len()..]).to_string());
+            if limit.is_some_and(|l| out.len() >= l) {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Breadth-first traversal following only `relation` edges, returning the nodes
 /// reachable at exactly `distance` hops (the generic replacement for the old
 /// synonym/antonym distance queries). The start node is excluded from results.
@@ -923,65 +995,6 @@ fn distinct_targets_by_relation(
     Ok(by_relation)
 }
 
-/// Like [`find_successors`] but stops after `limit` distinct neighbours.
-pub fn find_successors_limited(
-    repo: &GraphRepository,
-    node_id: &str,
-    limit: usize,
-) -> Result<Vec<Edge>, Box<dyn std::error::Error>> {
-    find_adjacent_limited(repo, CF_SUCCESSORS, node_id, limit)
-}
-
-/// Like [`find_predecessors`] but stops after `limit` distinct neighbours.
-pub fn find_predecessors_limited(
-    repo: &GraphRepository,
-    node_id: &str,
-    limit: usize,
-) -> Result<Vec<Edge>, Box<dyn std::error::Error>> {
-    find_adjacent_limited(repo, CF_PREDECESSORS, node_id, limit)
-}
-
-/// Shared prefix-scan for the limited successor/predecessor finders: walks the
-/// adjacency column family for `node_id` and stops once `limit` distinct
-/// neighbours have been collected (first edge per target wins, as in the
-/// unbounded finders).
-fn find_adjacent_limited(
-    repo: &GraphRepository,
-    cf_name: &str,
-    node_id: &str,
-    limit: usize,
-) -> Result<Vec<Edge>, Box<dyn std::error::Error>> {
-    if limit == 0 {
-        return Ok(Vec::new());
-    }
-    let cf = repo
-        .db_handle()
-        .cf_handle(cf_name)
-        .ok_or("adjacency column family not found")?;
-
-    let mut prefix_bytes: Vec<u8> = node_id.as_bytes().to_vec();
-    prefix_bytes.push(KEY_SEPARATOR);
-
-    let iter = repo.db_handle().iterator_cf(
-        cf,
-        rocksdb::IteratorMode::From(&prefix_bytes, rocksdb::Direction::Forward),
-    );
-
-    let mut seen_targets: HashMap<String, Edge> = HashMap::new();
-    for item in iter {
-        let (key, value_bytes) = item?;
-        if !key.starts_with(&prefix_bytes) {
-            break;
-        }
-        let edge: Edge = bincode::deserialize(&value_bytes)?;
-        seen_targets.entry(edge.target.0.clone()).or_insert(edge);
-        if seen_targets.len() >= limit {
-            break;
-        }
-    }
-    Ok(seen_targets.into_values().collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1037,6 +1050,19 @@ mod tests {
     }
 
     #[test]
+    fn neighbors_by_relation_dir_filters_by_direction() {
+        let repo = rel_fixture("nbrdir");
+        // b -IsA-> d (out), a -IsA-> b means b has incoming IsA from a.
+        let out = neighbors_by_relation_dir(&repo, "b", "/r/IsA", true).unwrap();
+        assert_eq!(out, vec!["d".to_string()]);
+        let inc = neighbors_by_relation_dir(&repo, "b", "/r/IsA", false).unwrap();
+        assert_eq!(inc, vec!["a".to_string()]);
+        // a has an outgoing IsA (to b) but no incoming IsA.
+        assert_eq!(neighbors_by_relation_dir(&repo, "a", "/r/IsA", true).unwrap(), vec!["b".to_string()]);
+        assert!(neighbors_by_relation_dir(&repo, "a", "/r/IsA", false).unwrap().is_empty());
+    }
+
+    #[test]
     fn traverse_follows_single_relation_to_distance() {
         let repo = rel_fixture("trav");
         let d1 = traverse(&repo, "a", "/r/IsA", 1).unwrap();
@@ -1089,13 +1115,6 @@ mod tests {
     fn get_degree_missing_node_is_none() {
         let repo = fixture("degmiss");
         assert!(get_degree(&repo, "zzz").is_none());
-    }
-
-    #[test]
-    fn find_successors_limited_caps_distinct_neighbours() {
-        let repo = fixture("succlim");
-        assert_eq!(find_successors_limited(&repo, "a", 3).unwrap().len(), 3);
-        assert_eq!(find_successors_limited(&repo, "a", 100).unwrap().len(), 5);
     }
 
     /// Fixture where "a" has two outgoing relations (IsA: b,c; PartOf: d) and one

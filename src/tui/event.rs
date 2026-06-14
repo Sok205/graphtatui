@@ -458,7 +458,21 @@ fn handle_explorer_navigating(app: &mut App, key: KeyEvent) {
             }
         }
         KeyCode::Char('/') => app.open_node_search(),
-        KeyCode::Enter => app.toggle_inspector(),
+        KeyCode::Enter => {
+            // Enter expands a super-node (it has no inspectable record);
+            // otherwise it opens the inspector for the selected real node.
+            let is_super = app
+                .explorer
+                .ws
+                .selected()
+                .map(|s| app.explorer.is_super(s))
+                .unwrap_or(false);
+            if is_super {
+                app.explorer.expand_selected(&app.repo, Dir::Both);
+            } else {
+                app.toggle_inspector();
+            }
+        }
         _ => {}
     }
 }
