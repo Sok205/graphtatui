@@ -21,6 +21,94 @@ pub fn render(frame: &mut Frame, app: &App) {
         Screen::Queries => render_queries(frame, app),
         Screen::Explorer => render_explorer(frame, app),
     }
+    if app.show_help {
+        render_help_overlay(frame, app);
+    }
+}
+
+/// Centered, bordered help popup listing keybindings for the active screen.
+fn render_help_overlay(frame: &mut Frame, app: &App) {
+    let common: &[(&str, &str)] = &[
+        ("Tab", "switch Queries / Explorer"),
+        ("?", "toggle this help"),
+        ("q", "quit"),
+    ];
+    let explorer: &[(&str, &str)] = &[
+        ("/", "search for a node to seed"),
+        ("e / i / b", "expand out / in / both"),
+        ("j / k  ↑ / ↓", "select prev / next node"),
+        ("x", "dismiss selected node"),
+        ("p", "pin / unpin selected node"),
+        ("+ / -  scroll", "zoom in / out"),
+        ("arrows", "pan"),
+        ("0", "reset view"),
+        ("click", "open a node"),
+    ];
+    let queries: &[(&str, &str)] = &[
+        ("j / k  ↑ / ↓", "select query"),
+        ("Enter", "run / enter argument"),
+        ("Esc", "cancel input"),
+    ];
+
+    let section = if app.screen == Screen::Explorer {
+        explorer
+    } else {
+        queries
+    };
+
+    let mut lines: Vec<Line> = Vec::new();
+    let title = if app.screen == Screen::Explorer {
+        "Explorer"
+    } else {
+        "Queries"
+    };
+    lines.push(Line::from(Span::styled(
+        format!("  {title}  "),
+        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+    )));
+    for (k, d) in section {
+        lines.push(key_help_line(k, d));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "  General  ",
+        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+    )));
+    for (k, d) in common {
+        lines.push(key_help_line(k, d));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "  press any key to close ",
+        Style::new().fg(Color::DarkGray),
+    )));
+
+    let width = 48u16.min(frame.area().width.saturating_sub(2));
+    let height = (lines.len() as u16 + 2).min(frame.area().height.saturating_sub(2));
+    let area = centered_rect(width, height, frame.area());
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .title(" Help ")
+                .border_style(Style::new().fg(Color::Cyan)),
+        ),
+        area,
+    );
+}
+
+fn key_help_line<'a>(key: &'a str, desc: &'a str) -> Line<'a> {
+    Line::from(vec![
+        Span::styled(format!("  {key:<14}"), Style::new().fg(Color::Yellow)),
+        Span::styled(desc, Style::new().fg(Color::Gray)),
+    ])
+}
+
+/// A rect of the given size centered within `area`.
+fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
+    let x = area.x + (area.width.saturating_sub(width)) / 2;
+    let y = area.y + (area.height.saturating_sub(height)) / 2;
+    Rect::new(x, y, width.min(area.width), height.min(area.height))
 }
 
 fn render_queries(frame: &mut Frame, app: &App) {
@@ -223,6 +311,8 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &App) {
             Span::styled("↑↓/jk: navigate", Style::new().fg(Color::Gray)),
             Span::raw("  "),
             Span::styled("Enter: select", Style::new().fg(Color::Gray)),
+            Span::raw("  "),
+            Span::styled("?: help", Style::new().fg(Color::Gray)),
         ],
         InputMode::Editing => vec![
             Span::styled("Enter: run", Style::new().fg(Color::Gray)),
@@ -538,7 +628,7 @@ fn render_explorer(frame: &mut Frame, app: &App) {
 
     // Status bar
     let status = format!(
-        " {}  |  {} nodes / {} edges  |  click open · e/i/b expand · scroll/±/0 zoom · arrows pan · / search · q quit",
+        " {}  |  {} nodes / {} edges  |  click open · e/i/b expand · scroll/±/0 zoom · arrows pan · / search · ? help · q quit",
         app.explorer.status,
         ws.node_count(),
         ws.edge_count(),

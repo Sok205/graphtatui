@@ -30,6 +30,18 @@ pub fn handle_events(app: &mut App) -> bool {
     match evt {
         Event::Key(key) if key.kind == KeyEventKind::Press || key.kind == KeyEventKind::Repeat => {
             app.needs_redraw = true;
+
+            // The help overlay swallows the next keypress (any key dismisses it).
+            if app.show_help {
+                app.show_help = false;
+                return true;
+            }
+            // '?' opens help from navigation mode.
+            if app.input_mode == InputMode::Navigating && key.code == KeyCode::Char('?') {
+                app.show_help = true;
+                return true;
+            }
+
             if app.input_mode == InputMode::Navigating
                 && matches!(key.code, KeyCode::Char('q') | KeyCode::Char('Q'))
             {

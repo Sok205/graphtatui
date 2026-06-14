@@ -78,6 +78,9 @@ pub struct App {
 
     // Set when state changed and the screen should be redrawn.
     pub needs_redraw: bool,
+
+    // Whether the help overlay is currently shown.
+    pub show_help: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,6 +185,7 @@ impl App {
             repo,
             last_canvas_viewport: Cell::new(None),
             needs_redraw: true,
+            show_help: false,
         }
     }
 
