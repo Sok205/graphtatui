@@ -6,7 +6,6 @@ use crate::tui::theme::Theme;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
-use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::canvas::{Canvas, Circle, Line as CanvasLine, Points, Rectangle};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Sparkline, Wrap};
@@ -57,8 +56,10 @@ fn render_stats_overlay(frame: &mut Frame, explorer: &crate::tui::explorer::Expl
     frame.render_widget(Clear, area);
     let block = Block::bordered()
         .title(" Working set ")
+        .border_type(theme.border_type)
         .border_style(Style::new().fg(theme.border))
-        .title_style(Style::new().fg(theme.title).add_modifier(Modifier::BOLD));
+        .title_style(Style::new().fg(theme.title).add_modifier(theme.title_modifier))
+        .style(panel_style(theme));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -202,12 +203,15 @@ fn render_inspector_overlay(
     let title = format!(" {} ", abbrev_title(&data.label));
     frame.render_widget(Clear, area);
     frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::bordered()
-                .title(title)
-                .border_style(Style::new().fg(theme.border))
-                .title_style(Style::new().fg(theme.title)),
-        ),
+        Paragraph::new(lines)
+            .style(panel_style(theme))
+            .block(
+                Block::bordered()
+                    .title(title)
+                    .border_type(theme.border_type)
+                    .border_style(Style::new().fg(theme.border))
+                    .title_style(Style::new().fg(theme.title).add_modifier(theme.title_modifier)),
+            ),
         area,
     );
 }
@@ -405,12 +409,15 @@ fn render_help_overlay(frame: &mut Frame, app: &App, theme: &Theme) {
     let area = centered_rect(width, height, frame.area());
     frame.render_widget(Clear, area);
     frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::bordered()
-                .title(" Help ")
-                .border_style(Style::new().fg(theme.border))
-                .title_style(Style::new().fg(theme.title)),
-        ),
+        Paragraph::new(lines)
+            .style(panel_style(theme))
+            .block(
+                Block::bordered()
+                    .title(" Help ")
+                    .border_type(theme.border_type)
+                    .border_style(Style::new().fg(theme.border))
+                    .title_style(Style::new().fg(theme.title).add_modifier(theme.title_modifier)),
+            ),
         area,
     );
 }
@@ -480,6 +487,15 @@ fn key_help_line<'a>(key: &'a str, desc: &'a str) -> Line<'a> {
         Span::styled(format!("  {key:<14}"), Style::new().fg(Color::Yellow)),
         Span::styled(desc, Style::new().fg(Color::Gray)),
     ])
+}
+
+/// Base style for an overlay panel: the theme's optional background fill, so
+/// each theme gets its own surface (or stays transparent for `mono`).
+fn panel_style(theme: &Theme) -> Style {
+    match theme.panel_bg {
+        Some(bg) => Style::new().bg(bg),
+        None => Style::new(),
+    }
 }
 
 /// A rect of the given size centered within `area`.
@@ -729,9 +745,13 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
             " Graph Explorer  —  Tab: Queries · t: {} theme ",
             app.theme.label()
         ),
-        Style::new().fg(theme.title).add_modifier(Modifier::BOLD),
+        Style::new().fg(theme.title).add_modifier(theme.title_modifier),
     )))
-    .block(Block::bordered().style(Style::new().fg(theme.border)));
+    .block(
+        Block::bordered()
+            .border_type(theme.border_type)
+            .style(Style::new().fg(theme.border)),
+    );
     frame.render_widget(title, title_area);
 
     let ws = &app.explorer.ws;
@@ -751,14 +771,17 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
 
     // Force-directed canvas (full width)
     let positions = app.explorer.positions();
-    let canvas_block = Block::bordered().title(format!(
-        " Graph  ({} nodes / {} edges)  ·  zoom {:.1}x · detail: {}{}  —  scroll to zoom ",
-        ws.node_count(),
-        ws.edge_count(),
-        app.explorer.zoom(),
-        tier,
-        elsewhere_note,
-    ));
+    let canvas_block = Block::bordered()
+        .border_type(theme.border_type)
+        .border_style(Style::new().fg(theme.border))
+        .title(format!(
+            " Graph  ({} nodes / {} edges)  ·  zoom {:.1}x · detail: {}{}  —  scroll to zoom ",
+            ws.node_count(),
+            ws.edge_count(),
+            app.explorer.zoom(),
+            tier,
+            elsewhere_note,
+        ));
     let canvas_inner = canvas_block.inner(main_area);
     if ws.node_count() == 0 {
         app.last_canvas_viewport.set(None);
@@ -1007,12 +1030,13 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
         let super_col = theme.super_node;
         let badge_col = theme.badge;
         let label_col = theme.text;
+        let label_mod = theme.label_modifier;
         let pulse_col = theme.pulse;
         let anim_frame = app.anim_frame;
 
         let canvas = Canvas::default()
             .block(canvas_block)
-            .marker(Marker::Braille)
+            .marker(theme.marker)
             .x_bounds([min_x, max_x])
             .y_bounds([min_y, max_y])
             .paint(move |ctx| {
@@ -1083,7 +1107,7 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
                     ctx.print(
                         *x,
                         *y,
-                        Span::styled(label.clone(), Style::new().fg(label_col)),
+                        Span::styled(label.clone(), Style::new().fg(label_col).add_modifier(label_mod)),
                     );
                 }
                 // Always label super-nodes (▣ rel ×N), regardless of label budget.
@@ -1156,7 +1180,12 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
                 let legend_area = Rect::new(lx, ly, w, h);
                 frame.render_widget(Clear, legend_area);
                 frame.render_widget(
-                    Paragraph::new(legend_lines).block(Block::bordered().title(" relations ")),
+                    Paragraph::new(legend_lines).block(
+                        Block::bordered()
+                            .border_type(theme.border_type)
+                            .border_style(Style::new().fg(theme.border))
+                            .title(" relations "),
+                    ),
                     legend_area,
                 );
             }
@@ -1236,9 +1265,10 @@ fn render_minimap(frame: &mut Frame, mm: &Minimap, host: Rect, theme: &Theme) {
         .block(
             Block::bordered()
                 .title(" map ")
+                .border_type(theme.border_type)
                 .border_style(Style::new().fg(theme.border)),
         )
-        .marker(Marker::Braille)
+        .marker(theme.marker)
         .x_bounds([bx0, bx1])
         .y_bounds([by0, by1])
         .paint(move |ctx| {

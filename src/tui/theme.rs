@@ -4,7 +4,9 @@
 //! the relation palette and the degree ramp — are deliberately left out: those
 //! encode information and are owned by `palette.rs` / `color.rs`.
 
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier};
+use ratatui::symbols::Marker;
+use ratatui::widgets::BorderType;
 
 /// The selectable themes. `Synthwave` is the default (pink/cyan on dark).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -46,8 +48,10 @@ impl ThemeKind {
     }
 }
 
-/// Resolved chrome colors for one theme. `Copy` so it can be freely moved into
-/// the Canvas paint closure.
+/// Resolved chrome styling for one theme. `Copy` so it can be freely moved into
+/// the Canvas paint closure. Beyond colors, each theme varies its border shape,
+/// canvas marker, text emphasis, and panel background so the themes read as
+/// distinct interfaces, not recolors.
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     pub accent: Color,
@@ -60,12 +64,24 @@ pub struct Theme {
     pub badge: Color,
     pub super_node: Color,
     pub pulse: Color,
+    /// Border shape for panels and overlays.
+    pub border_type: BorderType,
+    /// Canvas marker used to rasterize the graph (and minimap).
+    pub marker: Marker,
+    /// Emphasis applied to panel/overlay titles.
+    pub title_modifier: Modifier,
+    /// Emphasis applied to on-canvas node labels.
+    pub label_modifier: Modifier,
+    /// Optional fill behind overlays; `None` keeps the terminal background.
+    pub panel_bg: Option<Color>,
 }
 
 impl Theme {
     /// The palette for a theme kind.
     pub fn of(kind: ThemeKind) -> Theme {
         match kind {
+            // Soft neon: rounded borders, smooth Braille graph, italic titles, a
+            // deep-purple panel surface.
             ThemeKind::Synthwave => Theme {
                 accent: Color::Rgb(255, 110, 199),
                 border: Color::Rgb(180, 90, 200),
@@ -77,22 +93,36 @@ impl Theme {
                 badge: Color::Rgb(255, 225, 120),
                 super_node: Color::Rgb(120, 220, 255),
                 pulse: Color::Rgb(0, 240, 255),
+                border_type: BorderType::Rounded,
+                marker: Marker::Braille,
+                title_modifier: Modifier::BOLD.union(Modifier::ITALIC),
+                label_modifier: Modifier::empty(),
+                panel_bg: Some(Color::Rgb(28, 18, 40)),
             },
+            // CRT digital-rain: heavy borders, chunky HalfBlock graph, bold
+            // monochrome-green text on a near-black surface.
             ThemeKind::Matrix => Theme {
                 accent: Color::Rgb(0, 255, 90),
-                border: Color::Rgb(0, 160, 60),
+                border: Color::Rgb(0, 200, 70),
                 title: Color::Rgb(120, 255, 140),
-                text: Color::Rgb(190, 255, 190),
-                dim: Color::Rgb(0, 100, 45),
+                text: Color::Rgb(150, 255, 150),
+                dim: Color::Rgb(0, 110, 50),
                 selection_bg: Color::Rgb(0, 255, 90),
                 selection_fg: Color::Rgb(0, 20, 0),
                 badge: Color::Rgb(190, 255, 120),
-                super_node: Color::Rgb(0, 210, 130),
-                pulse: Color::Rgb(140, 255, 160),
+                super_node: Color::Rgb(0, 230, 140),
+                pulse: Color::Rgb(180, 255, 190),
+                border_type: BorderType::Thick,
+                marker: Marker::HalfBlock,
+                title_modifier: Modifier::BOLD,
+                label_modifier: Modifier::BOLD,
+                panel_bg: Some(Color::Rgb(2, 12, 2)),
             },
+            // Minimal classic terminal: double borders, sparse Dot graph,
+            // dimmed grayscale, no panel fill.
             ThemeKind::Mono => Theme {
                 accent: Color::Rgb(235, 235, 235),
-                border: Color::Rgb(140, 140, 140),
+                border: Color::Rgb(160, 160, 160),
                 title: Color::Rgb(255, 255, 255),
                 text: Color::Rgb(220, 220, 220),
                 dim: Color::Rgb(110, 110, 110),
@@ -101,6 +131,11 @@ impl Theme {
                 badge: Color::Rgb(255, 255, 255),
                 super_node: Color::Rgb(185, 185, 185),
                 pulse: Color::Rgb(255, 255, 255),
+                border_type: BorderType::Double,
+                marker: Marker::Dot,
+                title_modifier: Modifier::BOLD,
+                label_modifier: Modifier::DIM,
+                panel_bg: None,
             },
         }
     }
@@ -141,6 +176,23 @@ mod tests {
         assert_ne!(a, b);
         assert_ne!(b, c);
         assert_ne!(a, c);
+    }
+
+    #[test]
+    fn themes_differ_beyond_color() {
+        let s = Theme::of(ThemeKind::Synthwave);
+        let m = Theme::of(ThemeKind::Matrix);
+        let o = Theme::of(ThemeKind::Mono);
+        // Distinct border shapes, markers, and panel backgrounds give each theme
+        // its own identity beyond foreground color.
+        assert_ne!(s.border_type, m.border_type);
+        assert_ne!(m.border_type, o.border_type);
+        assert_ne!(s.marker, m.marker);
+        assert_ne!(m.marker, o.marker);
+        assert!(s.panel_bg.is_some() && m.panel_bg.is_some());
+        assert!(o.panel_bg.is_none());
+        assert!(s.title_modifier.contains(Modifier::ITALIC));
+        assert!(m.label_modifier.contains(Modifier::BOLD));
     }
 
     #[test]
