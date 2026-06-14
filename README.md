@@ -154,14 +154,18 @@ Path length: 3
 graphtatui --config <cfg> tui
 ```
 
-- `/` — search a node id to seed the view
+- `/` — **fuzzy-find** a node by name (type to filter, `↑`/`↓` to pick, `Enter` to seed)
 - `e` / `i` / `b` — expand outgoing / incoming / both
 - `j`/`k` (or `↑`/`↓`) — select · `x` dismiss · `p` pin
 - scroll or `±` / `0` — zoom · arrows — pan · click a node to open it
-- `Tab` — switch between the explorer and the query list · `q` — quit
+- `Tab` — switch between the explorer and the query list
+- `?` — help overlay · `q` — quit
 
 Edges are colored by relation type (with a legend); nodes are colored by degree
-so hubs stand out. Relation colors honor `[viz.relation_colors]`.
+on a perceptual ramp so hubs stand out (truecolor, with a 256-color fallback).
+Relation colors honor `[viz.relation_colors]`. The fuzzy finder makes large
+datasets navigable — on YAGO3-10 you can type `einst` to land on
+`Albert_Einstein` without knowing the exact id.
 
 ## How it works
 

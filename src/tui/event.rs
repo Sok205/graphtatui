@@ -446,11 +446,7 @@ fn handle_explorer_navigating(app: &mut App, key: KeyEvent) {
                 }
             }
         }
-        KeyCode::Char('/') => {
-            app.input_mode = InputMode::Editing;
-            app.clear_input();
-            app.status_msg = "Search node id / label".into();
-        }
+        KeyCode::Char('/') => app.open_node_search(),
         _ => {}
     }
 }
@@ -472,28 +468,29 @@ fn pan_with_key(app: &mut App, code: KeyCode) {
 }
 
 fn handle_explorer_editing(app: &mut App, key: KeyEvent) {
+    let Some(finder) = app.node_search.as_mut() else {
+        // No finder active — fall back to closing edit mode.
+        app.close_node_search();
+        return;
+    };
     match key.code {
         KeyCode::Esc => {
-            app.input_mode = InputMode::Navigating;
-            app.clear_input();
+            app.close_node_search();
             app.status_msg = "Ready".into();
         }
         KeyCode::Enter => {
-            let query = app.input_buffer.clone();
-            app.explorer.seed(&app.repo, &query);
-            app.input_mode = InputMode::Navigating;
-            app.clear_input();
+            let id = finder.selected_id().map(str::to_string);
+            if let Some(id) = id {
+                app.close_node_search();
+                app.explorer.seed(&app.repo, &id);
+            } else {
+                app.close_node_search();
+            }
         }
-        KeyCode::Left => app.cursor_left(),
-        KeyCode::Right => app.cursor_right(),
-        KeyCode::Home => app.cursor_pos = 0,
-        KeyCode::End => {
-            let chars: Vec<char> = app.input_buffer.chars().collect();
-            app.cursor_pos = chars.len();
-        }
-        KeyCode::Backspace => app.backspace(),
-        KeyCode::Delete => app.delete_char(),
-        KeyCode::Char(c) => app.insert_char(c),
+        KeyCode::Up => finder.select_prev(),
+        KeyCode::Down => finder.select_next(),
+        KeyCode::Backspace => finder.pop_char(),
+        KeyCode::Char(c) => finder.push_char(c),
         _ => {}
     }
 }

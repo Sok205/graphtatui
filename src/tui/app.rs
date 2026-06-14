@@ -81,6 +81,9 @@ pub struct App {
 
     // Whether the help overlay is currently shown.
     pub show_help: bool,
+
+    // Active fuzzy node finder (Some while the explorer search overlay is open).
+    pub node_search: Option<crate::tui::search::NodeFinder>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,7 +189,23 @@ impl App {
             last_canvas_viewport: Cell::new(None),
             needs_redraw: true,
             show_help: false,
+            node_search: None,
         }
+    }
+
+    /// Open the fuzzy node finder, loading the candidate node set on first use.
+    pub fn open_node_search(&mut self) {
+        let nodes = crate::queries::load_all_nodes(&self.repo).unwrap_or_default();
+        let finder = crate::tui::search::NodeFinder::new(nodes);
+        self.status_msg = format!("Search {} nodes — type to filter", finder.candidate_count());
+        self.node_search = Some(finder);
+        self.input_mode = InputMode::Editing;
+    }
+
+    /// Close the fuzzy node finder.
+    pub fn close_node_search(&mut self) {
+        self.node_search = None;
+        self.input_mode = InputMode::Navigating;
     }
 
     /// Get the currently selected query item, if any.

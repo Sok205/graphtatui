@@ -813,6 +813,28 @@ pub fn debug_successors_keys(
     Ok(())
 }
 
+/// Load every node as an `(id, label)` pair from the `nodes` CF, for the fuzzy
+/// finder. One full scan; labels fall back to the id when empty.
+pub fn load_all_nodes(
+    repo: &GraphRepository,
+) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+    let cf = repo
+        .db_handle()
+        .cf_handle(CF_NODES)
+        .ok_or("nodes column family not found")?;
+    let iter = repo
+        .db_handle()
+        .iterator_cf(cf, rocksdb::IteratorMode::Start);
+    let mut out = Vec::new();
+    for item in iter {
+        let (key, value) = item?;
+        let id = String::from_utf8_lossy(&key).to_string();
+        let label: String = bincode::deserialize(&value).unwrap_or_default();
+        out.push((id, label));
+    }
+    Ok(out)
+}
+
 pub fn get_node_label(repo: &GraphRepository, node_id: &str) -> Option<String> {
     let cf = repo.db_handle().cf_handle(CF_NODES)?;
     let value = repo.db_handle().get_cf(cf, node_id.as_bytes()).ok()??;

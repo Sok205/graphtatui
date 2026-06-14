@@ -97,6 +97,59 @@ fn render_help_overlay(frame: &mut Frame, app: &App) {
     );
 }
 
+/// Floating list of fuzzy-search matches, anchored above the input bar.
+fn render_node_search_results(
+    frame: &mut Frame,
+    finder: &crate::tui::search::NodeFinder,
+    main_area: Rect,
+    input_area: Rect,
+) {
+    const MAX_ROWS: usize = 10;
+    let matches = finder.visible(MAX_ROWS);
+    let shown = matches.len().max(1); // reserve a line for the "no matches" hint
+    let height = (shown as u16 + 2).min(main_area.height.saturating_sub(1));
+    let width = main_area.width.saturating_sub(2).min(70);
+    let x = main_area.x + 1;
+    let y = input_area.y.saturating_sub(height);
+    let area = Rect::new(x, y, width, height);
+
+    let items: Vec<ListItem> = if matches.is_empty() {
+        vec![ListItem::new(Span::styled(
+            "  no matches",
+            Style::new().fg(Color::DarkGray),
+        ))]
+    } else {
+        matches
+            .into_iter()
+            .map(|(label, id, selected)| {
+                let marker = if selected { "▶ " } else { "  " };
+                let style = if selected {
+                    Style::new().fg(Color::Black).bg(Color::Cyan)
+                } else {
+                    Style::new().fg(Color::Gray)
+                };
+                let text = if label == id {
+                    format!("{marker}{label}")
+                } else {
+                    format!("{marker}{label}  ({id})")
+                };
+                ListItem::new(Span::styled(text, style))
+            })
+            .collect()
+    };
+
+    let title = format!(" {} matches  ↑/↓ select · Enter open · Esc cancel ", finder.result_count());
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        List::new(items).block(
+            Block::bordered()
+                .title(title)
+                .border_style(Style::new().fg(Color::Yellow)),
+        ),
+        area,
+    );
+}
+
 fn key_help_line<'a>(key: &'a str, desc: &'a str) -> Line<'a> {
     Line::from(vec![
         Span::styled(format!("  {key:<14}"), Style::new().fg(Color::Yellow)),
@@ -607,17 +660,16 @@ fn render_explorer(frame: &mut Frame, app: &App) {
         }
     }
 
-    // Search input bar
-    let editing = app.input_mode == InputMode::Editing;
-    let input_style = if editing {
+    // Search input bar (driven by the fuzzy finder while it is open).
+    let searching = app.node_search.is_some();
+    let input_style = if searching {
         Style::new().fg(Color::Yellow)
     } else {
         Style::new().fg(Color::DarkGray)
     };
-    let input_text = if editing {
-        format!("> {}", app.input_buffer)
-    } else {
-        "Press / to search".to_string()
+    let input_text = match &app.node_search {
+        Some(finder) => format!("> {}", finder.query),
+        None => "Press / to search".to_string(),
     };
     let input = Paragraph::new(Span::styled(input_text, input_style)).block(
         Block::bordered()
@@ -625,6 +677,11 @@ fn render_explorer(frame: &mut Frame, app: &App) {
             .border_style(input_style),
     );
     frame.render_widget(input, input_area);
+
+    // Fuzzy results overlay, floating just above the input bar.
+    if let Some(finder) = &app.node_search {
+        render_node_search_results(frame, finder, main_area, input_area);
+    }
 
     // Status bar
     let status = format!(
