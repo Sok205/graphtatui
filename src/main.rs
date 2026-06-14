@@ -60,7 +60,10 @@ fn run_import(cfg: &DatasetConfig) -> Result<(), Box<dyn std::error::Error>> {
     // run unconditionally and can't leave a stale store behind.
     let db_path = Path::new(&cfg.db_path);
     match std::fs::remove_dir_all(db_path) {
-        Ok(()) => println!("Cleared existing store at {} for a fresh import", cfg.db_path),
+        Ok(()) => println!(
+            "Cleared existing store at {} for a fresh import",
+            cfg.db_path
+        ),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
@@ -100,7 +103,10 @@ fn run_import(cfg: &DatasetConfig) -> Result<(), Box<dyn std::error::Error>> {
             .ok()
             .flatten()
             .unwrap_or_else(|| "0".into());
-        println!("{:<16} keys≈{:<12} sst={:<12} memtable={}", name, keys, size, mem);
+        println!(
+            "{:<16} keys≈{:<12} sst={:<12} memtable={}",
+            name, keys, size, mem
+        );
     }
 
     if let Ok(Some(s)) = database.property_value("rocksdb.dbstats") {
@@ -174,7 +180,10 @@ fn run_query(
                 let ids = filter(queries::find_successors(&repo, &arg)?);
                 println!("Successor count: {}", ids.len());
             } else {
-                println!("Successor count: {}", queries::count_successors(&repo, &arg)?);
+                println!(
+                    "Successor count: {}",
+                    queries::count_successors(&repo, &arg)?
+                );
             }
         }
         Query::Predecessors => {
@@ -191,7 +200,10 @@ fn run_query(
                 let ids = filter(queries::find_predecessors(&repo, &arg)?);
                 println!("Predecessor count: {}", ids.len());
             } else {
-                println!("Predecessor count: {}", queries::count_predecessors(&repo, &arg)?);
+                println!(
+                    "Predecessor count: {}",
+                    queries::count_predecessors(&repo, &arg)?
+                );
             }
         }
         Query::Neighbors => {
@@ -231,11 +243,17 @@ fn run_query(
         }
         Query::CountNoSuccessors => {
             println!("\n=== Query: count_no_successors() ===");
-            println!("Nodes with no successors count: {}", queries::count_no_successors(&repo)?);
+            println!(
+                "Nodes with no successors count: {}",
+                queries::count_no_successors(&repo)?
+            );
         }
         Query::CountNoPredecessors => {
             println!("\n=== Query: count_no_predecessors() ===");
-            println!("Nodes with no predecessors count: {}", queries::count_no_predecessors(&repo)?);
+            println!(
+                "Nodes with no predecessors count: {}",
+                queries::count_no_predecessors(&repo)?
+            );
         }
         Query::MostNeighbors => {
             println!("\n=== Query: most_neighbors() ===");
@@ -245,7 +263,10 @@ fn run_query(
         }
         Query::CountSingleNeighbor => {
             println!("\n=== Query: count_single_neighbor() ===");
-            println!("Nodes with a single neighbor count: {}", queries::count_single_neighbor(&repo)?);
+            println!(
+                "Nodes with a single neighbor count: {}",
+                queries::count_single_neighbor(&repo)?
+            );
         }
         Query::Rename => {
             let old_raw = args.first().ok_or("missing old_node_id")?;

@@ -60,7 +60,9 @@ pub fn plan_groups(
     let want_out = matches!(dir, Dir::Out | Dir::Both);
     let want_in = matches!(dir, Dir::In | Dir::Both);
 
-    let consider = |relation: &str, outgoing: bool, count: usize,
+    let consider = |relation: &str,
+                    outgoing: bool,
+                    count: usize,
                     collapse: &mut Vec<GroupPlan>,
                     individual: &mut Vec<GroupPlan>| {
         if count == 0 {
@@ -80,10 +82,22 @@ pub fn plan_groups(
 
     for rc in counts {
         if want_out {
-            consider(&rc.relation, true, rc.out as usize, &mut collapse, &mut individual);
+            consider(
+                &rc.relation,
+                true,
+                rc.out as usize,
+                &mut collapse,
+                &mut individual,
+            );
         }
         if want_in {
-            consider(&rc.relation, false, rc.in_ as usize, &mut collapse, &mut individual);
+            consider(
+                &rc.relation,
+                false,
+                rc.in_ as usize,
+                &mut collapse,
+                &mut individual,
+            );
         }
     }
 
@@ -147,7 +161,11 @@ pub fn super_label(relation: &str, remaining: usize, sample: &[String]) -> Strin
     if sample.is_empty() {
         format!("▣ {short} ×{remaining}")
     } else {
-        let more = if sample.len() < remaining { ", …" } else { "" };
+        let more = if sample.len() < remaining {
+            ", …"
+        } else {
+            ""
+        };
         format!("▣ {short} ×{remaining}: {}{more}", format_sample(sample))
     }
 }
@@ -224,19 +242,29 @@ mod tests {
     fn budget_collapses_largest_medium_groups() {
         // Four groups of 12 (none over the 15 threshold) = 48 individual nodes.
         // With a budget of 25, the largest are collapsed until total <= 25.
-        let counts = vec![rc("a", 12, 0), rc("b", 12, 0), rc("c", 12, 0), rc("d", 12, 0)];
+        let counts = vec![
+            rc("a", 12, 0),
+            rc("b", 12, 0),
+            rc("c", 12, 0),
+            rc("d", 12, 0),
+        ];
         let (collapse, individual) = plan_groups(&counts, Dir::Out, SUPER_THRESHOLD, 25);
         let total: usize = individual.iter().map(|g| g.count).sum();
-        assert!(total <= 25, "individual total {total} should fit the budget");
-        assert!(!collapse.is_empty(), "some groups must collapse for the budget");
+        assert!(
+            total <= 25,
+            "individual total {total} should fit the budget"
+        );
+        assert!(
+            !collapse.is_empty(),
+            "some groups must collapse for the budget"
+        );
     }
 
     #[test]
     fn budget_does_not_collapse_singletons() {
         // 40 distinct relations each with a single neighbour: collapsing into
         // "×1" boxes would be worse, so they stay individual despite the budget.
-        let counts: Vec<RelationCounts> =
-            (0..40).map(|i| rc(&format!("r{i}"), 1, 0)).collect();
+        let counts: Vec<RelationCounts> = (0..40).map(|i| rc(&format!("r{i}"), 1, 0)).collect();
         let (collapse, individual) = plan_groups(&counts, Dir::Out, SUPER_THRESHOLD, 25);
         assert!(collapse.is_empty());
         assert_eq!(individual.len(), 40);

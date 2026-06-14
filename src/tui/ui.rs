@@ -40,7 +40,11 @@ pub fn render(frame: &mut Frame, app: &App) {
 
 /// Centered overlay with whole-working-set stats: relation mix (horizontal
 /// bars), degree distribution (sparkline), and headline counts.
-fn render_stats_overlay(frame: &mut Frame, explorer: &crate::tui::explorer::Explorer, theme: &Theme) {
+fn render_stats_overlay(
+    frame: &mut Frame,
+    explorer: &crate::tui::explorer::Explorer,
+    theme: &Theme,
+) {
     const REL_ROWS: usize = 6;
     const NAME_W: usize = 16;
 
@@ -58,14 +62,21 @@ fn render_stats_overlay(frame: &mut Frame, explorer: &crate::tui::explorer::Expl
         .title(" Working set ")
         .border_type(theme.border_type)
         .border_style(Style::new().fg(theme.border))
-        .title_style(Style::new().fg(theme.title).add_modifier(theme.title_modifier))
+        .title_style(
+            Style::new()
+                .fg(theme.title)
+                .add_modifier(theme.title_modifier),
+        )
         .style(panel_style(theme));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     if stats.node_count == 0 && stats.super_count == 0 {
         frame.render_widget(
-            Paragraph::new(Span::styled("  (no nodes loaded)", Style::new().fg(theme.dim))),
+            Paragraph::new(Span::styled(
+                "  (no nodes loaded)",
+                Style::new().fg(theme.dim),
+            )),
             inner,
         );
         return;
@@ -193,9 +204,7 @@ fn render_inspector_overlay(
 
     let mut lines = top;
     match data.view {
-        InspectorView::Relations => {
-            render_relation_rows(&mut lines, data, mode, palette, avail)
-        }
+        InspectorView::Relations => render_relation_rows(&mut lines, data, mode, palette, avail),
         InspectorView::Neighbors => render_neighbor_rows(&mut lines, data, palette, theme, avail),
     }
     lines.push(footer);
@@ -203,15 +212,17 @@ fn render_inspector_overlay(
     let title = format!(" {} ", abbrev_title(&data.label));
     frame.render_widget(Clear, area);
     frame.render_widget(
-        Paragraph::new(lines)
-            .style(panel_style(theme))
-            .block(
-                Block::bordered()
-                    .title(title)
-                    .border_type(theme.border_type)
-                    .border_style(Style::new().fg(theme.border))
-                    .title_style(Style::new().fg(theme.title).add_modifier(theme.title_modifier)),
-            ),
+        Paragraph::new(lines).style(panel_style(theme)).block(
+            Block::bordered()
+                .title(title)
+                .border_type(theme.border_type)
+                .border_style(Style::new().fg(theme.border))
+                .title_style(
+                    Style::new()
+                        .fg(theme.title)
+                        .add_modifier(theme.title_modifier),
+                ),
+        ),
         area,
     );
 }
@@ -232,7 +243,11 @@ fn render_relation_rows(
         return;
     }
     let overflow = data.rows.len() > avail;
-    let take = if overflow { avail.saturating_sub(1).max(1) } else { avail.max(1) };
+    let take = if overflow {
+        avail.saturating_sub(1).max(1)
+    } else {
+        avail.max(1)
+    };
     let name_w = data
         .rows
         .iter()
@@ -274,7 +289,11 @@ fn render_neighbor_rows(
         return;
     }
     let overflow = data.neighbors.len() > avail;
-    let rows = if overflow { avail.saturating_sub(1).max(1) } else { avail.max(1) };
+    let rows = if overflow {
+        avail.saturating_sub(1).max(1)
+    } else {
+        avail.max(1)
+    };
     let name_w = data
         .neighbors
         .iter()
@@ -410,15 +429,17 @@ fn render_help_overlay(frame: &mut Frame, app: &App, theme: &Theme) {
     let area = centered_rect(width, height, frame.area());
     frame.render_widget(Clear, area);
     frame.render_widget(
-        Paragraph::new(lines)
-            .style(panel_style(theme))
-            .block(
-                Block::bordered()
-                    .title(" Help ")
-                    .border_type(theme.border_type)
-                    .border_style(Style::new().fg(theme.border))
-                    .title_style(Style::new().fg(theme.title).add_modifier(theme.title_modifier)),
-            ),
+        Paragraph::new(lines).style(panel_style(theme)).block(
+            Block::bordered()
+                .title(" Help ")
+                .border_type(theme.border_type)
+                .border_style(Style::new().fg(theme.border))
+                .title_style(
+                    Style::new()
+                        .fg(theme.title)
+                        .add_modifier(theme.title_modifier),
+                ),
+        ),
         area,
     );
 }
@@ -749,7 +770,9 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
             " Graph Explorer  —  Tab: Queries · t: {} theme ",
             app.theme.label()
         ),
-        Style::new().fg(theme.title).add_modifier(theme.title_modifier),
+        Style::new()
+            .fg(theme.title)
+            .add_modifier(theme.title_modifier),
     )))
     .block(
         Block::bordered()
@@ -822,9 +845,9 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
             .focus()
             .and_then(pt)
             .or_else(|| selected.and_then(pt));
-        let ([min_x, max_x], [min_y, max_y]) =
-            app.explorer
-                .view_bounds_anchored([cmin_x, cmax_x, cmin_y, cmax_y], anchor);
+        let ([min_x, max_x], [min_y, max_y]) = app
+            .explorer
+            .view_bounds_anchored([cmin_x, cmax_x, cmin_y, cmax_y], anchor);
         // Node radius scales with the graph's own size (so nodes stay a sensible
         // on-screen size at any node count) and grows/shrinks with zoom. Capped
         // so it never fills the view; below ~0.7x zoom it collapses to dots.
@@ -1022,9 +1045,8 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
                         return None;
                     }
                     let (x, y) = pt(&n.id)?;
-                    in_view((x, y)).then(|| {
-                        (x, y, ws.label(&n.id).unwrap_or(n.id.0.as_str()).to_string())
-                    })
+                    in_view((x, y))
+                        .then(|| (x, y, ws.label(&n.id).unwrap_or(n.id.0.as_str()).to_string()))
                 })
                 .collect()
         };
@@ -1131,7 +1153,10 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
                     ctx.print(
                         *x,
                         *y,
-                        Span::styled(label.clone(), Style::new().fg(label_col).add_modifier(label_mod)),
+                        Span::styled(
+                            label.clone(),
+                            Style::new().fg(label_col).add_modifier(label_mod),
+                        ),
                     );
                 }
                 // Always label super-nodes (▣ rel ×N), regardless of label budget.
@@ -1161,8 +1186,7 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
         // Minimap: a downsampled overview with the current view rectangle. Auto
         // for big / zoomed graphs; `M` overrides.
         if app.minimap_visible() {
-            let all_coords: Vec<(f64, f64)> =
-                ws.nodes().iter().filter_map(|n| pt(&n.id)).collect();
+            let all_coords: Vec<(f64, f64)> = ws.nodes().iter().filter_map(|n| pt(&n.id)).collect();
             if all_coords.len() > 1 {
                 let mm = Minimap::build(
                     &all_coords,
@@ -1225,7 +1249,10 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
         Style::new().fg(Color::DarkGray)
     };
     let input_text = if app.is_loading() {
-        format!("{} Loading nodes…  (Esc to cancel)", spinner_frame(app.anim_frame))
+        format!(
+            "{} Loading nodes…  (Esc to cancel)",
+            spinner_frame(app.anim_frame)
+        )
     } else {
         match &app.node_search {
             Some(finder) => format!("> {}", finder.query),
@@ -1248,9 +1275,18 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
     let focus_note = app
         .explorer
         .focus()
-        .map(|f| format!("  |  focus: {}", abbrev(ws.label(f).unwrap_or(f.0.as_str()))))
+        .map(|f| {
+            format!(
+                "  |  focus: {}",
+                abbrev(ws.label(f).unwrap_or(f.0.as_str()))
+            )
+        })
         .unwrap_or_default();
-    let back_hint = if app.explorer.can_go_back() { " · u back" } else { "" };
+    let back_hint = if app.explorer.can_go_back() {
+        " · u back"
+    } else {
+        ""
+    };
     let status_line = Line::from(vec![
         Span::styled(
             format!(" {}", app.explorer.status),
@@ -1267,8 +1303,7 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
             Style::new().fg(theme.dim),
         ),
     ]);
-    let status_bar =
-        Paragraph::new(status_line).block(Block::default().borders(Borders::TOP));
+    let status_bar = Paragraph::new(status_line).block(Block::default().borders(Borders::TOP));
     frame.render_widget(status_bar, status_area);
 }
 
@@ -1287,8 +1322,7 @@ fn spinner_frame(frame: u64) -> char {
 /// actions, plain text otherwise — so the status line reads as a toast.
 fn toast_color(msg: &str, theme: &Theme) -> Color {
     let m = msg.to_ascii_lowercase();
-    if m.contains("fail") || m.contains("error") || m.contains("not found") || m.contains("full")
-    {
+    if m.contains("fail") || m.contains("error") || m.contains("not found") || m.contains("full") {
         Color::Red
     } else if m.starts_with("expanded")
         || m.starts_with("seeded")

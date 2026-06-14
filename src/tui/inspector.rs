@@ -151,24 +151,28 @@ impl InspectorData {
         // Gather every relation seen globally or locally.
         let mut map: BTreeMap<String, RelationRow> = BTreeMap::new();
         for g in global {
-            let row = map.entry(g.relation.clone()).or_insert_with(|| RelationRow {
-                relation: g.relation.clone(),
-                out_total: 0,
-                in_total: 0,
-                out_loaded: 0,
-                in_loaded: 0,
-            });
+            let row = map
+                .entry(g.relation.clone())
+                .or_insert_with(|| RelationRow {
+                    relation: g.relation.clone(),
+                    out_total: 0,
+                    in_total: 0,
+                    out_loaded: 0,
+                    in_loaded: 0,
+                });
             row.out_total = g.out;
             row.in_total = g.in_;
         }
         for l in local {
-            let row = map.entry(l.relation.clone()).or_insert_with(|| RelationRow {
-                relation: l.relation.clone(),
-                out_total: 0,
-                in_total: 0,
-                out_loaded: 0,
-                in_loaded: 0,
-            });
+            let row = map
+                .entry(l.relation.clone())
+                .or_insert_with(|| RelationRow {
+                    relation: l.relation.clone(),
+                    out_total: 0,
+                    in_total: 0,
+                    out_loaded: 0,
+                    in_loaded: 0,
+                });
             row.out_loaded = l.out;
             row.in_loaded = l.in_;
         }
@@ -176,7 +180,11 @@ impl InspectorData {
         let mut rows: Vec<RelationRow> = map.into_values().collect();
         // Sort by total desc, then name asc (BTreeMap already gives name order,
         // so a stable sort by total-desc yields the desired ordering).
-        rows.sort_by(|a, b| b.total().cmp(&a.total()).then_with(|| a.relation.cmp(&b.relation)));
+        rows.sort_by(|a, b| {
+            b.total()
+                .cmp(&a.total())
+                .then_with(|| a.relation.cmp(&b.relation))
+        });
 
         let deg_out_loaded = rows.iter().map(|r| r.out_loaded).sum();
         let deg_in_loaded = rows.iter().map(|r| r.in_loaded).sum();
@@ -259,8 +267,14 @@ impl InspectorData {
 
     /// The degree line, e.g. `5/47   (2/12↑  3/35↓)`, formatted for `mode`.
     pub fn degree_str(&self, mode: CountMode) -> String {
-        let unique = mode.fmt_pair(self.deg_unique_loaded, self.total_or_unknown(self.deg_unique_total));
-        let out = mode.fmt_pair(self.deg_out_loaded, self.total_or_unknown(self.deg_out_total));
+        let unique = mode.fmt_pair(
+            self.deg_unique_loaded,
+            self.total_or_unknown(self.deg_unique_total),
+        );
+        let out = mode.fmt_pair(
+            self.deg_out_loaded,
+            self.total_or_unknown(self.deg_out_total),
+        );
         let in_ = mode.fmt_pair(self.deg_in_loaded, self.total_or_unknown(self.deg_in_total));
         format!("{unique}   ({out}↑  {in_}↓)")
     }
@@ -422,8 +436,7 @@ mod tests {
         let nbrs: Vec<NeighborEntry> = (0..20)
             .map(|i| nbr(&format!("n{i:02}"), "rel", true))
             .collect();
-        let mut data =
-            InspectorData::build("n".into(), "n".into(), None, vec![], vec![], 0, nbrs);
+        let mut data = InspectorData::build("n".into(), "n".into(), None, vec![], vec![], 0, nbrs);
         for _ in 0..12 {
             data.nbr_next();
         }
@@ -435,7 +448,8 @@ mod tests {
 
     #[test]
     fn toggle_view_flips_pages() {
-        let mut data = InspectorData::build("n".into(), "n".into(), None, vec![], vec![], 0, vec![]);
+        let mut data =
+            InspectorData::build("n".into(), "n".into(), None, vec![], vec![], 0, vec![]);
         assert_eq!(data.view, InspectorView::Relations);
         data.toggle_view();
         assert_eq!(data.view, InspectorView::Neighbors);

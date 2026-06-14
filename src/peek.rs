@@ -25,7 +25,13 @@ pub fn suggest(path: &Path) -> Result<String, String> {
         .unwrap_or("dataset");
 
     let body = if lines.iter().any(|l| l.trim_start().starts_with("@prefix")) {
-        rdf_config(name, db_path, path, "turtle", "Turtle RDF (@prefix detected)")
+        rdf_config(
+            name,
+            db_path,
+            path,
+            "turtle",
+            "Turtle RDF (@prefix detected)",
+        )
     } else if looks_ntriples(&lines) {
         rdf_config(name, db_path, path, "ntriples", "N-Triples RDF")
     } else {

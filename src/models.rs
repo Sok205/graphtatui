@@ -62,7 +62,9 @@ pub struct NodeDegree {
 }
 
 impl NodeDegree {
-    pub fn neighbor_count(&self) -> u32 { self.unique_neighbor_count }
+    pub fn neighbor_count(&self) -> u32 {
+        self.unique_neighbor_count
+    }
 }
 
 /// Separator byte for composite keys (e.g. node_id + SEP + triple_id)

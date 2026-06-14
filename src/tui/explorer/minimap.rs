@@ -28,7 +28,12 @@ impl Minimap {
             positions.to_vec()
         } else {
             let stride = positions.len().div_ceil(cap).max(1);
-            positions.iter().copied().step_by(stride).take(cap).collect()
+            positions
+                .iter()
+                .copied()
+                .step_by(stride)
+                .take(cap)
+                .collect()
         };
         Minimap {
             nodes,
@@ -64,7 +69,11 @@ mod tests {
     fn downsamples_above_cap() {
         let pos: Vec<(f64, f64)> = (0..1000).map(|i| (i as f64, i as f64)).collect();
         let mm = Minimap::build(&pos, [0.0, 999.0, 0.0, 999.0], [0.0, 10.0, 0.0, 10.0], 100);
-        assert!(mm.nodes.len() <= 100, "downsampled to cap, got {}", mm.nodes.len());
+        assert!(
+            mm.nodes.len() <= 100,
+            "downsampled to cap, got {}",
+            mm.nodes.len()
+        );
         assert!(!mm.nodes.is_empty());
     }
 }

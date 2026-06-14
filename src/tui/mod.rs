@@ -58,8 +58,7 @@ fn run_inner(
         // Steady ~10fps animation: the focus halo breathes while a node is
         // selected, and a spinner spins while a background load is in flight.
         // The event poll (event.rs) paces this loop to ~100ms when idle here.
-        let animating = (app.screen == Screen::Explorer
-            && app.explorer.ws.selected().is_some())
+        let animating = (app.screen == Screen::Explorer && app.explorer.ws.selected().is_some())
             || app.is_loading();
         if animating {
             app.anim_frame = app.anim_frame.wrapping_add(1);

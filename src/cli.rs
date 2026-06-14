@@ -1,7 +1,11 @@
 use clap::{Parser, Subcommand};
 
 #[derive(Parser, Debug)]
-#[command(name = "graphtatui", version, about = "Terminal-native graph explorer for arbitrary triple datasets")]
+#[command(
+    name = "graphtatui",
+    version,
+    about = "Terminal-native graph explorer for arbitrary triple datasets"
+)]
 pub struct Cli {
     /// Path to the dataset config (TOML).
     #[arg(long, default_value = "./dataset.toml", global = true)]

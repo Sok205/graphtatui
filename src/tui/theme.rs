@@ -164,7 +164,10 @@ mod tests {
             seen.push(k);
             k = k.next();
         }
-        assert_eq!(seen, vec![ThemeKind::Synthwave, ThemeKind::Matrix, ThemeKind::Mono]);
+        assert_eq!(
+            seen,
+            vec![ThemeKind::Synthwave, ThemeKind::Matrix, ThemeKind::Mono]
+        );
         assert_eq!(k, ThemeKind::Synthwave, "cycle wraps back to start");
     }
 
@@ -197,8 +200,14 @@ mod tests {
 
     #[test]
     fn from_config_str_parses_known_names_case_insensitively() {
-        assert_eq!(ThemeKind::from_config_str("synthwave"), Some(ThemeKind::Synthwave));
-        assert_eq!(ThemeKind::from_config_str("  MATRIX "), Some(ThemeKind::Matrix));
+        assert_eq!(
+            ThemeKind::from_config_str("synthwave"),
+            Some(ThemeKind::Synthwave)
+        );
+        assert_eq!(
+            ThemeKind::from_config_str("  MATRIX "),
+            Some(ThemeKind::Matrix)
+        );
         assert_eq!(ThemeKind::from_config_str("Mono"), Some(ThemeKind::Mono));
         assert_eq!(ThemeKind::from_config_str("nonsense"), None);
     }
@@ -216,9 +225,15 @@ mod tests {
     #[test]
     fn pulse_radius_starts_at_base_and_varies() {
         let base = 10.0;
-        assert!((pulse_radius(base, 0) - base).abs() < 1e-9, "frame 0 is base");
+        assert!(
+            (pulse_radius(base, 0) - base).abs() < 1e-9,
+            "frame 0 is base"
+        );
         // Half a period later it reaches the peak.
-        assert!((pulse_radius(base, 8) - base * 1.35).abs() < 1e-9, "frame 8 is peak");
+        assert!(
+            (pulse_radius(base, 8) - base * 1.35).abs() < 1e-9,
+            "frame 8 is peak"
+        );
         assert!(pulse_radius(base, 4) > base, "mid-rise is above base");
     }
 }

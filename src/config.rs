@@ -50,7 +50,11 @@ pub enum InputFormat {
 impl Input {
     /// Resolve the configured format, erroring on an unknown name.
     pub fn format(&self) -> Result<InputFormat, String> {
-        match self.format.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
+        match self
+            .format
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+        {
             None => Ok(InputFormat::Delimited),
             Some(f) => match f.as_str() {
                 "csv" | "tsv" | "delimited" => Ok(InputFormat::Delimited),

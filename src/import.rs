@@ -80,9 +80,11 @@ fn update_label(label_map: &mut HashMap<String, String>, id: &str, label: Option
     }
     let entry = label_map.entry(id.to_string()).or_default();
     if let Some(label) = label
-        && !label.is_empty() && (entry.is_empty() || label.len() < entry.len()) {
-            *entry = label.to_string();
-        }
+        && !label.is_empty()
+        && (entry.is_empty() || label.len() < entry.len())
+    {
+        *entry = label.to_string();
+    }
 }
 
 pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats> {
@@ -138,7 +140,10 @@ pub fn import_data(db: &DB, cfg: &DatasetConfig) -> Result<ImportStats> {
     // Resolve every column-family handle once, up front, rather than per row.
     // A missing family means a corrupt/outdated store — fail cleanly instead of
     // panicking mid-import.
-    let cf = |name: &'static str| db.cf_handle(name).ok_or(GraphError::MissingColumnFamily(name));
+    let cf = |name: &'static str| {
+        db.cf_handle(name)
+            .ok_or(GraphError::MissingColumnFamily(name))
+    };
     let cf_triples = cf(db::CF_TRIPLES)?;
     let cf_successors = cf(db::CF_SUCCESSORS)?;
     let cf_predecessors = cf(db::CF_PREDECESSORS)?;
@@ -393,9 +398,12 @@ target_label="node2;label"
         let mut ok = 0;
         let mut err = 0;
         for rec in reader.records() {
-            let valid = rec.ok().and_then(|r| resolver.resolve(&r).ok()).is_some_and(|t| {
-                !t.source.is_empty() && !t.relation.is_empty() && !t.target.is_empty()
-            });
+            let valid = rec
+                .ok()
+                .and_then(|r| resolver.resolve(&r).ok())
+                .is_some_and(|t| {
+                    !t.source.is_empty() && !t.relation.is_empty() && !t.target.is_empty()
+                });
             if valid {
                 ok += 1;
             } else {

@@ -57,16 +57,23 @@ fn rgb_to_xterm256(r: u8, g: u8, b: u8) -> u8 {
     let cube_level = [0u16, 95, 135, 175, 215, 255];
     let (cr, cg, cb) = (to_cube(r), to_cube(g), to_cube(b));
     let cube_idx = 16 + 36 * cr + 6 * cg + cb;
-    let cube_err = sq(cube_level[cr as usize], r) + sq(cube_level[cg as usize], g) + sq(cube_level[cb as usize], b);
+    let cube_err = sq(cube_level[cr as usize], r)
+        + sq(cube_level[cg as usize], g)
+        + sq(cube_level[cb as usize], b);
 
     // Grayscale ramp (232..=255): levels 8, 18, ..., 238.
     let gray = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
     let gray_step = ((gray as i32 - 8).clamp(0, 238) / 10) as u16;
     let gray_level = (8 + gray_step * 10) as u8;
     let gray_idx = (232 + gray_step).min(255) as u8;
-    let gray_err = sq(u16::from(gray_level), r) + sq(u16::from(gray_level), g) + sq(u16::from(gray_level), b);
+    let gray_err =
+        sq(u16::from(gray_level), r) + sq(u16::from(gray_level), g) + sq(u16::from(gray_level), b);
 
-    if gray_err < cube_err { gray_idx } else { cube_idx }
+    if gray_err < cube_err {
+        gray_idx
+    } else {
+        cube_idx
+    }
 }
 
 fn sq(level: u16, v: u8) -> u32 {

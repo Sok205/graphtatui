@@ -407,7 +407,10 @@ impl Explorer {
                 self.ws.node_count()
             )
         } else if collapsed {
-            format!("Expanded '{}' (large groups collapsed — select ▣ then e)", center.0)
+            format!(
+                "Expanded '{}' (large groups collapsed — select ▣ then e)",
+                center.0
+            )
         } else {
             format!("Expanded '{}'", center.0)
         };
@@ -477,8 +480,7 @@ impl Explorer {
         outgoing: bool,
         member: NodeId,
     ) {
-        let label =
-            queries::get_node_label(repo, &member.0).unwrap_or_else(|| member.0.clone());
+        let label = queries::get_node_label(repo, &member.0).unwrap_or_else(|| member.0.clone());
         self.ws.add_node(member.clone(), label);
         self.place_near(center, &member);
         let (source, target) = if outgoing {
@@ -599,8 +601,10 @@ impl Explorer {
             .copied()
             .unwrap_or(layout::Vec2::new(0.0, 0.0));
         let off = seed_offset(self.positions.len());
-        self.positions
-            .insert(node.clone(), layout::Vec2::new(base.x + off.x, base.y + off.y));
+        self.positions.insert(
+            node.clone(),
+            layout::Vec2::new(base.x + off.x, base.y + off.y),
+        );
     }
 
     /// Advance the force-directed layout by one iteration, then cool down.
@@ -690,8 +694,7 @@ impl Explorer {
         if ids.is_empty() {
             return;
         }
-        let idx: HashMap<&NodeId, usize> =
-            ids.iter().enumerate().map(|(i, id)| (id, i)).collect();
+        let idx: HashMap<&NodeId, usize> = ids.iter().enumerate().map(|(i, id)| (id, i)).collect();
         let mut adj: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
         for e in self.ws.edges() {
             if let (Some(&a), Some(&b)) = (idx.get(&e.source), idx.get(&e.target)) {
@@ -781,7 +784,10 @@ impl Explorer {
                 if here == Some(r) {
                     let partner_hidden = there.is_none_or(|d| d > r);
                     if partner_hidden {
-                        hidden.entry(node.clone()).or_default().insert(partner.clone());
+                        hidden
+                            .entry(node.clone())
+                            .or_default()
+                            .insert(partner.clone());
                     }
                 }
             }
@@ -842,7 +848,11 @@ impl Explorer {
         let hy = (max_y - min_y) / 2.0;
         let z = self.zoom as f64;
         // Only follow the selection once zoomed past the fit-all level.
-        let (fx, fy) = if z > 1.0 { anchor.unwrap_or(centroid) } else { centroid };
+        let (fx, fy) = if z > 1.0 {
+            anchor.unwrap_or(centroid)
+        } else {
+            centroid
+        };
         let vcx = fx + self.pan.x as f64;
         let vcy = fy + self.pan.y as f64;
         ([vcx - hx / z, vcx + hx / z], [vcy - hy / z, vcy + hy / z])
@@ -1252,8 +1262,14 @@ mod tests {
         ex.zoom_in(); // zoom > 1.0 so the anchor is followed
         // Anchor off-centre from the content centroid (50, 25).
         let (xb, yb) = ex.view_bounds_anchored([0.0, 100.0, 0.0, 50.0], Some((80.0, 10.0)));
-        assert!(((xb[0] + xb[1]) / 2.0 - 80.0).abs() < 1e-6, "x centre on anchor");
-        assert!(((yb[0] + yb[1]) / 2.0 - 10.0).abs() < 1e-6, "y centre on anchor");
+        assert!(
+            ((xb[0] + xb[1]) / 2.0 - 80.0).abs() < 1e-6,
+            "x centre on anchor"
+        );
+        assert!(
+            ((yb[0] + yb[1]) / 2.0 - 10.0).abs() < 1e-6,
+            "y centre on anchor"
+        );
     }
 
     #[test]

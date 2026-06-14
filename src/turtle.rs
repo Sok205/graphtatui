@@ -127,7 +127,9 @@ fn lex_literal(input: &str, i: usize) -> (String, usize) {
     let text = input[i + 1..j.min(bytes.len())].to_string();
     let mut k = (j + 1).min(bytes.len());
     // Skip a ^^<dt> / ^^pfx:name datatype or @lang suffix.
-    while k < bytes.len() && !bytes[k].is_ascii_whitespace() && !matches!(bytes[k], b';' | b',' | b'.')
+    while k < bytes.len()
+        && !bytes[k].is_ascii_whitespace()
+        && !matches!(bytes[k], b';' | b',' | b'.')
     {
         k += 1;
     }
@@ -348,8 +350,11 @@ mod tests {
         let einstein = "http://ex.org/Einstein";
         assert!(triples.iter().all(|t| t.source == einstein));
         // `a` expanded to rdf:type.
-        assert!(triples.iter().any(|t| t.relation.ends_with("#type")
-            && t.target == "http://ex.org/Person"));
+        assert!(
+            triples
+                .iter()
+                .any(|t| t.relation.ends_with("#type") && t.target == "http://ex.org/Person")
+        );
         // Object list produced two `field` triples.
         let fields: Vec<&str> = triples
             .iter()

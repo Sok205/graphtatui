@@ -61,7 +61,14 @@ pub fn step(
     let mut dy = vec![0.0f32; n];
 
     // Repulsion between nodes via Barnes–Hut: f_r = repulsion * k^2 / d.
-    accumulate_repulsion(positions, k, params.repulsion, params.theta, &mut dx, &mut dy);
+    accumulate_repulsion(
+        positions,
+        k,
+        params.repulsion,
+        params.theta,
+        &mut dx,
+        &mut dy,
+    );
 
     // Attraction along edges: f_a = d^2 / k.
     for &(a, b) in edges {
@@ -281,7 +288,13 @@ mod tests {
     #[test]
     fn step_does_not_move_pinned_nodes() {
         let mut pos = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0)];
-        step(&mut pos, &[], &[true, false], 10.0, &LayoutParams::default());
+        step(
+            &mut pos,
+            &[],
+            &[true, false],
+            10.0,
+            &LayoutParams::default(),
+        );
         assert_eq!(pos[0], Vec2::new(0.0, 0.0)); // pinned, unchanged
         assert_ne!(pos[1], Vec2::new(1.0, 0.0)); // free, repelled away
     }
@@ -290,7 +303,13 @@ mod tests {
     fn disconnected_nodes_move_apart() {
         let mut pos = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0)];
         let before = (pos[0].x - pos[1].x).abs();
-        step(&mut pos, &[], &[false, false], 10.0, &LayoutParams::default());
+        step(
+            &mut pos,
+            &[],
+            &[false, false],
+            10.0,
+            &LayoutParams::default(),
+        );
         let after = (pos[0].x - pos[1].x).abs();
         assert!(after > before);
     }
@@ -299,7 +318,13 @@ mod tests {
     fn connected_far_nodes_move_closer() {
         let mut pos = vec![Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0)];
         let before = (pos[0].x - pos[1].x).abs();
-        step(&mut pos, &[(0, 1)], &[false, false], 50.0, &LayoutParams::default());
+        step(
+            &mut pos,
+            &[(0, 1)],
+            &[false, false],
+            50.0,
+            &LayoutParams::default(),
+        );
         let after = (pos[0].x - pos[1].x).abs();
         assert!(after < before);
     }
@@ -307,7 +332,13 @@ mod tests {
     #[test]
     fn coincident_nodes_do_not_produce_nan() {
         let mut pos = vec![Vec2::new(0.0, 0.0), Vec2::new(0.0, 0.0)];
-        step(&mut pos, &[], &[false, false], 10.0, &LayoutParams::default());
+        step(
+            &mut pos,
+            &[],
+            &[false, false],
+            10.0,
+            &LayoutParams::default(),
+        );
         assert!(pos[0].x.is_finite() && pos[0].y.is_finite());
         assert!(pos[1].x.is_finite() && pos[1].y.is_finite());
     }

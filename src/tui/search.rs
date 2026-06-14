@@ -43,7 +43,11 @@ impl NodeFinder {
                 } else {
                     format!("{label} {id}")
                 };
-                Candidate { id, label, haystack }
+                Candidate {
+                    id,
+                    label,
+                    haystack,
+                }
             })
             .collect();
         let mut finder = NodeFinder {
@@ -121,7 +125,11 @@ impl NodeFinder {
             .take(max)
             .map(|(rank, &i)| {
                 let c = &self.candidates[i];
-                let label = if c.label.is_empty() { c.id.as_str() } else { c.label.as_str() };
+                let label = if c.label.is_empty() {
+                    c.id.as_str()
+                } else {
+                    c.label.as_str()
+                };
                 (label, c.id.as_str(), rank == self.selected)
             })
             .collect()

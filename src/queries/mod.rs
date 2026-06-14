@@ -98,10 +98,7 @@ impl std::convert::TryFrom<&str> for Query {
     }
 }
 
-pub fn find_successors(
-    repo: &GraphRepository,
-    node_id: &str,
-) -> Result<Vec<Edge>, GraphError> {
+pub fn find_successors(repo: &GraphRepository, node_id: &str) -> Result<Vec<Edge>, GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_SUCCESSORS)
@@ -129,19 +126,13 @@ pub fn find_successors(
     Ok(seen_targets.into_values().collect())
 }
 
-pub fn count_successors(
-    repo: &GraphRepository,
-    node_id: &str,
-) -> Result<u64, GraphError> {
+pub fn count_successors(repo: &GraphRepository, node_id: &str) -> Result<u64, GraphError> {
     let successors: Vec<Edge> = find_successors(repo, node_id)?;
     let count: usize = successors.len();
     Ok(count as u64)
 }
 
-pub fn find_predecessors(
-    repo: &GraphRepository,
-    node_id: &str,
-) -> Result<Vec<Edge>, GraphError> {
+pub fn find_predecessors(repo: &GraphRepository, node_id: &str) -> Result<Vec<Edge>, GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_PREDECESSORS)
@@ -169,19 +160,13 @@ pub fn find_predecessors(
     Ok(seen_targets.into_values().collect())
 }
 
-pub fn count_predecessors(
-    repo: &GraphRepository,
-    node_id: &str,
-) -> Result<u64, GraphError> {
+pub fn count_predecessors(repo: &GraphRepository, node_id: &str) -> Result<u64, GraphError> {
     let predecessors: Vec<Edge> = find_predecessors(repo, node_id)?;
     let count: usize = predecessors.len();
     Ok(count as u64)
 }
 
-pub fn find_neighbors(
-    repo: &GraphRepository,
-    node_id: &str,
-) -> Result<Vec<Edge>, GraphError> {
+pub fn find_neighbors(repo: &GraphRepository, node_id: &str) -> Result<Vec<Edge>, GraphError> {
     let successors = find_successors(repo, node_id)?;
     let predecessors = find_predecessors(repo, node_id)?;
 
@@ -197,19 +182,13 @@ pub fn find_neighbors(
     Ok(neighbors)
 }
 
-pub fn count_neighbors(
-    repo: &GraphRepository,
-    node_id: &str,
-) -> Result<u64, GraphError> {
+pub fn count_neighbors(repo: &GraphRepository, node_id: &str) -> Result<u64, GraphError> {
     let neighbors: Vec<Edge> = find_neighbors(repo, node_id)?;
     let neighbors_count: usize = neighbors.len();
     Ok(neighbors_count as u64)
 }
 
-pub fn find_grandchildren(
-    repo: &GraphRepository,
-    node_id: &str,
-) -> Result<Vec<Edge>, GraphError> {
+pub fn find_grandchildren(repo: &GraphRepository, node_id: &str) -> Result<Vec<Edge>, GraphError> {
     let dir_successors = find_successors(repo, node_id)?;
     let mut seen_targets = std::collections::HashMap::new();
 
@@ -224,10 +203,7 @@ pub fn find_grandchildren(
     Ok(seen_targets.into_values().collect())
 }
 
-pub fn find_grandparents(
-    repo: &GraphRepository,
-    node_id: &str,
-) -> Result<Vec<Edge>, GraphError> {
+pub fn find_grandparents(repo: &GraphRepository, node_id: &str) -> Result<Vec<Edge>, GraphError> {
     let dir_predecessors = find_predecessors(repo, node_id)?;
     let mut seen_targets = std::collections::HashMap::new();
 
@@ -361,7 +337,9 @@ pub fn rename(
     new_node_label: &str,
 ) -> Result<(), GraphError> {
     let db = repo.db_handle();
-    let cf_nodes = db.cf_handle(CF_NODES).ok_or(GraphError::MissingColumnFamily(CF_NODES))?;
+    let cf_nodes = db
+        .cf_handle(CF_NODES)
+        .ok_or(GraphError::MissingColumnFamily(CF_NODES))?;
 
     if old_node_id == new_node_id {
         db.put_cf(
@@ -384,11 +362,15 @@ pub fn rename(
     let cf_predecessors = db
         .cf_handle(CF_PREDECESSORS)
         .ok_or(GraphError::MissingColumnFamily(CF_PREDECESSORS))?;
-    let cf_triples = db.cf_handle(db::CF_TRIPLES).ok_or(GraphError::MissingColumnFamily(CF_TRIPLES))?;
+    let cf_triples = db
+        .cf_handle(db::CF_TRIPLES)
+        .ok_or(GraphError::MissingColumnFamily(CF_TRIPLES))?;
     let cf_relation_index = db
         .cf_handle(CF_RELATION_INDEX)
         .ok_or(GraphError::MissingColumnFamily(CF_RELATION_INDEX))?;
-    let cf_degrees = db.cf_handle(CF_DEGREES).ok_or(GraphError::MissingColumnFamily(CF_DEGREES))?;
+    let cf_degrees = db
+        .cf_handle(CF_DEGREES)
+        .ok_or(GraphError::MissingColumnFamily(CF_DEGREES))?;
 
     let mut prefix: Vec<u8> = old_node_id.as_bytes().to_vec();
     prefix.push(KEY_SEPARATOR);
@@ -556,10 +538,7 @@ pub fn rename(
     Ok(())
 }
 
-pub fn find_similar(
-    repo: &GraphRepository,
-    node_id: &str,
-) -> Result<Vec<String>, GraphError> {
+pub fn find_similar(repo: &GraphRepository, node_id: &str) -> Result<Vec<String>, GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_RELATION_INDEX)
@@ -660,8 +639,8 @@ pub fn check_relation(
     };
 
     let expand = |queue: &mut VecDeque<String>,
-                      visited: &mut HashMap<String, Option<String>>,
-                      other: &HashMap<String, Option<String>>|
+                  visited: &mut HashMap<String, Option<String>>,
+                  other: &HashMap<String, Option<String>>|
      -> Result<Option<String>, GraphError> {
         let layer_size = queue.len();
         for _ in 0..layer_size {
@@ -834,10 +813,7 @@ pub fn traverse(
     Ok(frontier.into_iter().filter(|n| n != node_id).collect())
 }
 
-pub fn debug_list_nodes(
-    repo: &GraphRepository,
-    limit: usize,
-) -> Result<(), GraphError> {
+pub fn debug_list_nodes(repo: &GraphRepository, limit: usize) -> Result<(), GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_NODES)
@@ -857,10 +833,7 @@ pub fn debug_list_nodes(
     Ok(())
 }
 
-pub fn debug_successors_keys(
-    repo: &GraphRepository,
-    limit: usize,
-) -> Result<(), GraphError> {
+pub fn debug_successors_keys(repo: &GraphRepository, limit: usize) -> Result<(), GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_SUCCESSORS)
@@ -889,9 +862,7 @@ pub fn debug_successors_keys(
 
 /// Load every node as an `(id, label)` pair from the `nodes` CF, for the fuzzy
 /// finder. One full scan; labels fall back to the id when empty.
-pub fn load_all_nodes(
-    repo: &GraphRepository,
-) -> Result<Vec<(String, String)>, GraphError> {
+pub fn load_all_nodes(repo: &GraphRepository) -> Result<Vec<(String, String)>, GraphError> {
     let cf = repo
         .db_handle()
         .cf_handle(CF_NODES)
@@ -1032,10 +1003,18 @@ mod tests {
                 ("a", "/r/PartOf", "c"),
                 ("b", "/r/IsA", "d"),
             ] {
-                db.put_cf(ri, rel_key(s, r, t), bincode::serialize(&DIRECTION_OUTGOING).unwrap())
-                    .unwrap();
-                db.put_cf(ri, rel_key(t, r, s), bincode::serialize(&DIRECTION_INCOMING).unwrap())
-                    .unwrap();
+                db.put_cf(
+                    ri,
+                    rel_key(s, r, t),
+                    bincode::serialize(&DIRECTION_OUTGOING).unwrap(),
+                )
+                .unwrap();
+                db.put_cf(
+                    ri,
+                    rel_key(t, r, s),
+                    bincode::serialize(&DIRECTION_INCOMING).unwrap(),
+                )
+                .unwrap();
             }
         }
         GraphRepository::new(db)
@@ -1048,7 +1027,11 @@ mod tests {
         assert_eq!(isa, vec!["b".to_string()]);
         let partof = neighbors_by_relation(&repo, "a", "/r/PartOf").unwrap();
         assert_eq!(partof, vec!["c".to_string()]);
-        assert!(neighbors_by_relation(&repo, "a", "/r/Missing").unwrap().is_empty());
+        assert!(
+            neighbors_by_relation(&repo, "a", "/r/Missing")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1060,8 +1043,15 @@ mod tests {
         let inc = neighbors_by_relation_dir(&repo, "b", "/r/IsA", false).unwrap();
         assert_eq!(inc, vec!["a".to_string()]);
         // a has an outgoing IsA (to b) but no incoming IsA.
-        assert_eq!(neighbors_by_relation_dir(&repo, "a", "/r/IsA", true).unwrap(), vec!["b".to_string()]);
-        assert!(neighbors_by_relation_dir(&repo, "a", "/r/IsA", false).unwrap().is_empty());
+        assert_eq!(
+            neighbors_by_relation_dir(&repo, "a", "/r/IsA", true).unwrap(),
+            vec!["b".to_string()]
+        );
+        assert!(
+            neighbors_by_relation_dir(&repo, "a", "/r/IsA", false)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1090,8 +1080,12 @@ mod tests {
                     target: NodeId(tgt.into()),
                     relation: "/r/RelatedTo".into(),
                 };
-                db.put_cf(cf_succ, succ_key("a", tid), bincode::serialize(&edge).unwrap())
-                    .unwrap();
+                db.put_cf(
+                    cf_succ,
+                    succ_key("a", tid),
+                    bincode::serialize(&edge).unwrap(),
+                )
+                .unwrap();
             }
             let cf_deg = db.cf_handle(CF_DEGREES).unwrap();
             let deg = NodeDegree {
@@ -1137,8 +1131,12 @@ mod tests {
                     target: NodeId(tgt.into()),
                     relation: rel.into(),
                 };
-                db.put_cf(cf_succ, succ_key("a", tid), bincode::serialize(&edge).unwrap())
-                    .unwrap();
+                db.put_cf(
+                    cf_succ,
+                    succ_key("a", tid),
+                    bincode::serialize(&edge).unwrap(),
+                )
+                .unwrap();
             }
             // Predecessor edge: e -HasA-> a, stored under a's predecessor prefix
             // with the edge target pointing back at the neighbour ("e").
@@ -1148,8 +1146,12 @@ mod tests {
                 target: NodeId("e".into()),
                 relation: "/r/HasA".into(),
             };
-            db.put_cf(cf_pred, succ_key("a", 4), bincode::serialize(&edge).unwrap())
-                .unwrap();
+            db.put_cf(
+                cf_pred,
+                succ_key("a", 4),
+                bincode::serialize(&edge).unwrap(),
+            )
+            .unwrap();
         }
         GraphRepository::new(db)
     }
@@ -1162,9 +1164,21 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                RelationCounts { relation: "/r/HasA".into(), out: 0, in_: 1 },
-                RelationCounts { relation: "/r/IsA".into(), out: 2, in_: 0 },
-                RelationCounts { relation: "/r/PartOf".into(), out: 1, in_: 0 },
+                RelationCounts {
+                    relation: "/r/HasA".into(),
+                    out: 0,
+                    in_: 1
+                },
+                RelationCounts {
+                    relation: "/r/IsA".into(),
+                    out: 2,
+                    in_: 0
+                },
+                RelationCounts {
+                    relation: "/r/PartOf".into(),
+                    out: 1,
+                    in_: 0
+                },
             ]
         );
     }

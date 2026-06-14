@@ -392,8 +392,7 @@ impl App {
                 if !seen.insert(nid.clone()) {
                     continue;
                 }
-                let label =
-                    queries::get_node_label(&app.repo, &nid).unwrap_or_else(|| nid.clone());
+                let label = queries::get_node_label(&app.repo, &nid).unwrap_or_else(|| nid.clone());
                 let loaded = app.explorer.ws.contains_node(&NodeId(nid.clone()));
                 entries.push(crate::tui::inspector::NeighborEntry {
                     id: nid,
@@ -405,8 +404,16 @@ impl App {
             }
         };
 
-        push(queries::find_successors(&self.repo, id).unwrap_or_default(), true, self);
-        push(queries::find_predecessors(&self.repo, id).unwrap_or_default(), false, self);
+        push(
+            queries::find_successors(&self.repo, id).unwrap_or_default(),
+            true,
+            self,
+        );
+        push(
+            queries::find_predecessors(&self.repo, id).unwrap_or_default(),
+            false,
+            self,
+        );
 
         // Group by relation, then label, for a predictable list.
         entries.sort_by(|a, b| {
@@ -476,9 +483,10 @@ impl App {
             return;
         }
         if let Some(i) = self.query_list_state.selected()
-            && i > 0 {
-                self.query_list_state.select(Some(i - 1));
-            }
+            && i > 0
+        {
+            self.query_list_state.select(Some(i - 1));
+        }
     }
 
     /// Move selection down.
@@ -487,9 +495,10 @@ impl App {
             return;
         }
         if let Some(i) = self.query_list_state.selected()
-            && i + 1 < self.query_items.len() {
-                self.query_list_state.select(Some(i + 1));
-            }
+            && i + 1 < self.query_items.len()
+        {
+            self.query_list_state.select(Some(i + 1));
+        }
     }
 
     /// Move cursor in input buffer.

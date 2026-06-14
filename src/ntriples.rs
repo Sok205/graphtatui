@@ -201,6 +201,9 @@ mod tests {
     #[test]
     fn tolerates_missing_trailing_dot() {
         let t = triple("<a> <b> <c>");
-        assert_eq!((t.source.as_str(), t.relation.as_str(), t.target.as_str()), ("a", "b", "c"));
+        assert_eq!(
+            (t.source.as_str(), t.relation.as_str(), t.target.as_str()),
+            ("a", "b", "c")
+        );
     }
 }

@@ -57,7 +57,9 @@ pub fn layout(n: usize, dist: &[Option<u32>], adj: &[Vec<usize>], ring_gap: f32)
         ordered.sort_by(|&a, &b| {
             let pa = parent_angle(a, ring, dist, adj, &angle);
             let pb = parent_angle(b, ring, dist, adj, &angle);
-            pa.partial_cmp(&pb).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b))
+            pa.partial_cmp(&pb)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.cmp(&b))
         });
         let m = ordered.len() as f32;
         let r = ring as f32 * ring_gap;
@@ -75,7 +77,13 @@ pub fn layout(n: usize, dist: &[Option<u32>], adj: &[Vec<usize>], ring_gap: f32)
 
 /// Angle of a node's first parent (a neighbour one ring closer to the focus),
 /// used to order a ring so children sit near their parent. Falls back to 0.
-fn parent_angle(i: usize, ring: u32, dist: &[Option<u32>], adj: &[Vec<usize>], angle: &[f32]) -> f32 {
+fn parent_angle(
+    i: usize,
+    ring: u32,
+    dist: &[Option<u32>],
+    adj: &[Vec<usize>],
+    angle: &[f32],
+) -> f32 {
     adj[i]
         .iter()
         .find(|&&p| dist[p] == Some(ring - 1))
