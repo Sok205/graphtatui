@@ -15,6 +15,9 @@ const INPUT_BAR_HEIGHT: u16 = 3;
 const LABEL_LIMIT: usize = 24;
 const DENSITY_THRESHOLD: usize = 600;
 const DENSITY_LEVELS: usize = 8;
+/// Max non-selected ("web") edges rasterized per frame, to bound Canvas cost in
+/// dense graphs. Edges incident to the selected node are always drawn on top.
+const EDGE_DRAW_CAP: usize = 5000;
 
 pub fn render(frame: &mut Frame, app: &App) {
     match app.screen {
@@ -471,21 +474,43 @@ fn render_explorer(frame: &mut Frame, app: &App) {
 
         let density_mode = visible_count > DENSITY_THRESHOLD;
 
-        let edge_segs: Vec<(f64, f64, f64, f64, Color)> = ws
-            .edges()
-            .iter()
-            .filter_map(|e| {
-                if density_mode && selected != Some(&e.source) && selected != Some(&e.target) {
-                    return None;
-                }
-                let a = pt(&e.source)?;
-                let b = pt(&e.target)?;
-                if !in_view(a) && !in_view(b) {
-                    return None; // both endpoints off-screen
-                }
-                Some((a.0, a.1, b.0, b.1, app.explorer.palette().color(&e.relation)))
-            })
-            .collect();
+        // Show the (dimmed) edge web whenever the graph isn't a dense hairball, or
+        // the user has zoomed in to inspect — that's exactly when they want to see
+        // connections. Edges touching the selected node are always drawn, bright.
+        let zoomed_in = app.explorer.zoom() > 1.0;
+        let show_web = !density_mode || zoomed_in;
+        let palette = app.explorer.palette();
+
+        let mut web_segs: Vec<(f64, f64, f64, f64, Color)> = Vec::new();
+        let mut hot_segs: Vec<(f64, f64, f64, f64, Color)> = Vec::new();
+        for e in ws.edges() {
+            let incident = selected == Some(&e.source) || selected == Some(&e.target);
+            if !incident && (!show_web || web_segs.len() >= EDGE_DRAW_CAP) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (pt(&e.source), pt(&e.target)) else {
+                continue;
+            };
+            if !in_view(a) && !in_view(b) {
+                continue; // both endpoints off-screen
+            }
+            if incident {
+                hot_segs.push((a.0, a.1, b.0, b.1, palette.color(&e.relation)));
+            } else {
+                // Dim the web in dense views so it reads as structure, not noise;
+                // keep full relation colors when the graph is sparse enough.
+                let color = if density_mode {
+                    Color::DarkGray
+                } else {
+                    palette.color(&e.relation)
+                };
+                web_segs.push((a.0, a.1, b.0, b.1, color));
+            }
+        }
+        // Draw the web first, then the selected node's edges on top (last write
+        // wins per Braille cell), so focus stays visible over the web.
+        web_segs.extend(hot_segs);
+        let edge_segs = web_segs;
 
         // Detail mode draws individual node points colored by degree (hubs stand
         // out); density mode bins them into a heatmap drawn as batched layers.
