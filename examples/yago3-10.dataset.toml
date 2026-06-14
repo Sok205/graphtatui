@@ -1,0 +1,32 @@
+# YAGO3-10 — a subset of the YAGO knowledge base (entities in >= 10 relations).
+# 123k entities, 37 relation types, ~1.08M triples. Readable entity names and
+# relations, tab-separated head/relation/tail with no header.
+#
+# Fetch the data first (not committed — it's ~49 MB):
+#   ./examples/fetch-yago3-10.sh
+# Then:
+#   graphtatui --config examples/yago3-10.dataset.toml import
+#   graphtatui --config examples/yago3-10.dataset.toml tui
+
+name = "yago3-10"
+db_path = "./data/yago3-10-rocksdb"
+
+[input]
+path = "./data/yago3-10/train.txt"
+delimiter = "\t"
+has_header = false
+
+[columns]
+source = 0
+relation = 1
+target = 2
+
+[viz.relation_colors]
+isAffiliatedTo = "cyan"
+playsFor = "green"
+isLocatedIn = "yellow"
+hasGender = "magenta"
+wasBornIn = "blue"
+actedIn = "lightred"
+isConnectedTo = "lightgreen"
+hasWonPrize = "lightyellow"
