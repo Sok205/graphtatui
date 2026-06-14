@@ -36,6 +36,13 @@ pub fn handle_events(app: &mut App) -> bool {
                 app.show_help = false;
                 return true;
             }
+
+            // The inspector overlay is modal: it captures keys while open so a
+            // single Esc closes it (before any global Esc handling).
+            if app.inspector.is_some() {
+                handle_inspector(app, key);
+                return true;
+            }
             // '?' opens help from navigation mode.
             if app.input_mode == InputMode::Navigating && key.code == KeyCode::Char('?') {
                 app.show_help = true;
@@ -413,8 +420,14 @@ fn execute_query(
 
 fn handle_explorer_navigating(app: &mut App, key: KeyEvent) {
     match key.code {
-        KeyCode::Char('j') => app.explorer.ws.select_next(),
-        KeyCode::Char('k') => app.explorer.ws.select_prev(),
+        KeyCode::Char('j') => {
+            app.explorer.ws.select_next();
+            app.explorer.reset_pan();
+        }
+        KeyCode::Char('k') => {
+            app.explorer.ws.select_prev();
+            app.explorer.reset_pan();
+        }
         KeyCode::Char('e') => {
             app.explorer.expand_selected(&app.repo, Dir::Out);
         }
@@ -430,9 +443,7 @@ fn handle_explorer_navigating(app: &mut App, key: KeyEvent) {
         KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down => pan_with_key(app, key.code),
         KeyCode::Char('x') => {
             if let Some(sel) = app.explorer.ws.selected().cloned() {
-                app.explorer.ws.remove_node(&sel);
-                app.explorer.reheat();
-                app.explorer.status = format!("Dismissed '{}'", sel.0);
+                app.explorer.dismiss(&sel);
             }
         }
         KeyCode::Char('p') => {
@@ -447,6 +458,56 @@ fn handle_explorer_navigating(app: &mut App, key: KeyEvent) {
             }
         }
         KeyCode::Char('/') => app.open_node_search(),
+        KeyCode::Enter => app.toggle_inspector(),
+        _ => {}
+    }
+}
+
+/// Key handling while the node inspector overlay is open (modal). Two pages:
+/// Relations (counts, scrollable) and Neighbors (selectable, Enter hops to one);
+/// Tab switches between them.
+fn handle_inspector(app: &mut App, key: KeyEvent) {
+    use crate::tui::inspector::InspectorView;
+    let view = app.inspector.as_ref().map(|d| d.view);
+    match key.code {
+        KeyCode::Esc => app.close_inspector(),
+        KeyCode::Tab => {
+            if let Some(d) = app.inspector.as_mut() {
+                d.toggle_view();
+            }
+        }
+        KeyCode::Char('m') => app.cycle_count_mode(),
+        KeyCode::Enter => match view {
+            Some(InspectorView::Neighbors) => {
+                let id = app
+                    .inspector
+                    .as_ref()
+                    .and_then(|d| d.selected_neighbor_id())
+                    .map(str::to_string);
+                if let Some(id) = id {
+                    app.goto_node(&id);
+                } else {
+                    app.close_inspector();
+                }
+            }
+            _ => app.close_inspector(),
+        },
+        KeyCode::Up | KeyCode::Char('k') => {
+            if let Some(d) = app.inspector.as_mut() {
+                match d.view {
+                    InspectorView::Neighbors => d.nbr_prev(),
+                    InspectorView::Relations => d.scroll_up(),
+                }
+            }
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if let Some(d) = app.inspector.as_mut() {
+                match d.view {
+                    InspectorView::Neighbors => d.nbr_next(),
+                    InspectorView::Relations => d.scroll_down(1),
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -541,8 +602,9 @@ fn handle_mouse(app: &mut App, me: MouseEvent) {
             .collect()
     };
     if let Some(id) = nearest_node_to_click(vp, &candidates, me.column, me.row) {
-        // Clicking a node goes to its graph view: select it and reveal its
-        // neighbourhood.
+        // Clicking a node goes to its graph view: re-centre on it, select it,
+        // and reveal its neighbourhood.
+        app.explorer.reset_pan();
         app.explorer.ws.select(id);
         app.explorer.expand_selected(&app.repo, Dir::Both);
     }

@@ -27,6 +27,220 @@ pub fn render(frame: &mut Frame, app: &App) {
     if app.show_help {
         render_help_overlay(frame, app);
     }
+    if let Some(data) = &app.inspector {
+        render_inspector_overlay(frame, data, app.count_mode, app.explorer.palette());
+    }
+}
+
+/// Centered, bordered overlay showing the selected node's identity, degree, and
+/// per-relation breakdown. The `●` glyphs reuse the edge relation palette so the
+/// panel doubles as a per-node legend.
+fn render_inspector_overlay(
+    frame: &mut Frame,
+    data: &crate::tui::inspector::InspectorData,
+    mode: crate::tui::inspector::CountMode,
+    palette: &crate::tui::explorer::palette::RelationPalette,
+) {
+    use crate::tui::inspector::InspectorView;
+
+    // Fixed top rows: id, optional label, degree, blank, section header.
+    let mut top: Vec<Line> = Vec::new();
+    top.push(kv_line("id", &data.id));
+    if data.label != data.id {
+        top.push(kv_line("label", &data.label));
+    }
+    top.push(kv_line("degree", &data.degree_str(mode)));
+    top.push(Line::from(""));
+    let header = match data.view {
+        InspectorView::Relations => {
+            let word = match mode {
+                crate::tui::inspector::CountMode::Both => "loaded/total",
+                crate::tui::inspector::CountMode::Global => "total",
+                crate::tui::inspector::CountMode::Local => "local",
+            };
+            format!("Relations ({word})   [Tab] neighbors")
+        }
+        InspectorView::Neighbors => {
+            format!("Neighbors ({})   [Tab] relations", data.neighbors.len())
+        }
+    };
+    top.push(Line::from(Span::styled(
+        header,
+        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+    )));
+
+    let footer = Line::from(Span::styled(
+        match data.view {
+            InspectorView::Relations => {
+                format!("[m] mode: {}  ·  ↑/↓ scroll  ·  Esc close", mode.label())
+            }
+            InspectorView::Neighbors => {
+                "↑/↓ pick  ·  Enter go  ·  Tab back  ·  Esc close".to_string()
+            }
+        },
+        Style::new().fg(Color::DarkGray),
+    ));
+
+    // Size the box: top rows + up to 10 body rows + footer, clamped to frame.
+    let body_count = match data.view {
+        InspectorView::Relations => data.rows.len(),
+        InspectorView::Neighbors => data.neighbors.len(),
+    };
+    let rows_wanted = body_count.clamp(1, 12);
+    let inner_h = top.len() + rows_wanted + 1; // +1 footer
+    let height = (inner_h as u16 + 2).min(frame.area().height.saturating_sub(2));
+    let width = 52u16.min(frame.area().width.saturating_sub(2));
+    let area = centered_rect(width, height, frame.area());
+
+    let avail = (area.height as usize)
+        .saturating_sub(2) // borders
+        .saturating_sub(top.len())
+        .saturating_sub(1); // footer
+
+    let mut lines = top;
+    match data.view {
+        InspectorView::Relations => {
+            render_relation_rows(&mut lines, data, mode, palette, avail)
+        }
+        InspectorView::Neighbors => render_neighbor_rows(&mut lines, data, palette, avail),
+    }
+    lines.push(footer);
+
+    let title = format!(" {} ", abbrev_title(&data.label));
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .title(title)
+                .border_style(Style::new().fg(Color::Cyan)),
+        ),
+        area,
+    );
+}
+
+/// Append the relation-breakdown rows (with overflow position hint).
+fn render_relation_rows(
+    lines: &mut Vec<Line>,
+    data: &crate::tui::inspector::InspectorData,
+    mode: crate::tui::inspector::CountMode,
+    palette: &crate::tui::explorer::palette::RelationPalette,
+    avail: usize,
+) {
+    if data.rows.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  (no relations)",
+            Style::new().fg(Color::DarkGray),
+        )));
+        return;
+    }
+    let overflow = data.rows.len() > avail;
+    let take = if overflow { avail.saturating_sub(1).max(1) } else { avail.max(1) };
+    let name_w = data
+        .rows
+        .iter()
+        .skip(data.scroll)
+        .take(take)
+        .map(|r| short_relation(&r.relation).len())
+        .max()
+        .unwrap_or(8)
+        .min(20);
+    for row in data.rows.iter().skip(data.scroll).take(take) {
+        let name = short_relation(&row.relation);
+        lines.push(Line::from(vec![
+            Span::styled("● ", Style::new().fg(palette.color(&row.relation))),
+            Span::raw(format!("{name:<name_w$}  {}", row.count_str(mode))),
+        ]));
+    }
+    if overflow {
+        let shown_end = (data.scroll + take).min(data.rows.len());
+        lines.push(Line::from(Span::styled(
+            format!("  {}–{} of {}", data.scroll + 1, shown_end, data.rows.len()),
+            Style::new().fg(Color::DarkGray),
+        )));
+    }
+}
+
+/// Append the selectable neighbour list (windowed around the selection).
+fn render_neighbor_rows(
+    lines: &mut Vec<Line>,
+    data: &crate::tui::inspector::InspectorData,
+    palette: &crate::tui::explorer::palette::RelationPalette,
+    avail: usize,
+) {
+    if data.neighbors.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  (no connected nodes)",
+            Style::new().fg(Color::DarkGray),
+        )));
+        return;
+    }
+    let overflow = data.neighbors.len() > avail;
+    let rows = if overflow { avail.saturating_sub(1).max(1) } else { avail.max(1) };
+    let name_w = data
+        .neighbors
+        .iter()
+        .map(|n| abbrev_neighbor(&n.label).len())
+        .max()
+        .unwrap_or(10)
+        .min(24);
+    for (n, selected) in data.neighbor_window(rows) {
+        let marker = if selected { "▶ " } else { "  " };
+        let arrow = if n.outgoing { "→" } else { "←" };
+        let dot_style = Style::new().fg(palette.color(&n.relation));
+        let label = abbrev_neighbor(&n.label);
+        // Not-yet-loaded neighbours are dimmed so you can see what's new.
+        let text_style = if selected {
+            Style::new().fg(Color::Black).bg(Color::Cyan)
+        } else if n.loaded {
+            Style::new().fg(Color::Gray)
+        } else {
+            Style::new().fg(Color::DarkGray)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(marker, text_style),
+            Span::styled("● ", dot_style),
+            Span::styled(
+                format!("{label:<name_w$} {arrow} {}", short_relation(&n.relation)),
+                text_style,
+            ),
+        ]));
+    }
+    if overflow {
+        lines.push(Line::from(Span::styled(
+            format!("  {}/{}", data.nbr_sel + 1, data.neighbors.len()),
+            Style::new().fg(Color::DarkGray),
+        )));
+    }
+}
+
+/// Trim a neighbour label so the inspector row stays on one line.
+fn abbrev_neighbor(s: &str) -> String {
+    const MAX: usize = 24;
+    if s.chars().count() > MAX {
+        let head: String = s.chars().take(MAX - 1).collect();
+        format!("{head}…")
+    } else {
+        s.to_string()
+    }
+}
+
+/// A `key   value` line for the inspector header.
+fn kv_line(key: &str, value: &str) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!("{key:<7}"), Style::new().fg(Color::Gray)),
+        Span::styled(value.to_string(), Style::new().fg(Color::White)),
+    ])
+}
+
+/// Trim a node label for the inspector title bar.
+fn abbrev_title(s: &str) -> String {
+    const MAX: usize = 38;
+    if s.chars().count() > MAX {
+        let head: String = s.chars().take(MAX - 1).collect();
+        format!("{head}…")
+    } else {
+        s.to_string()
+    }
 }
 
 /// Centered, bordered help popup listing keybindings for the active screen.
@@ -40,11 +254,12 @@ fn render_help_overlay(frame: &mut Frame, app: &App) {
         ("/", "search for a node to seed"),
         ("e / i / b", "expand out / in / both"),
         ("j / k  ↑ / ↓", "select prev / next node"),
+        ("Enter", "inspect node (Tab: neighbors→hop)"),
         ("x", "dismiss selected node"),
         ("p", "pin / unpin selected node"),
-        ("+ / -  scroll", "zoom in / out"),
+        ("+ / -  scroll", "zoom (detail tiers: overview→ring)"),
         ("arrows", "pan"),
-        ("0", "reset view"),
+        ("0", "reset view (overview)"),
         ("click", "open a node"),
     ];
     let queries: &[(&str, &str)] = &[
@@ -419,13 +634,27 @@ fn render_explorer(frame: &mut Frame, app: &App) {
     let ws = &app.explorer.ws;
     let selected = ws.selected();
 
+    // Semantic level-of-detail: which hop-tier is shown, and the hidden-neighbour
+    // badge counts for boundary nodes.
+    let radius = app.explorer.effective_radius();
+    let tier = crate::tui::explorer::lod::tier_label(radius);
+    let badges = app.explorer.lod_badges();
+    let elsewhere = app.explorer.unreachable_count();
+    let elsewhere_note = if radius.is_some() && elsewhere > 0 {
+        format!(" · +{elsewhere} elsewhere")
+    } else {
+        String::new()
+    };
+
     // Force-directed canvas (full width)
     let positions = app.explorer.positions();
     let canvas_block = Block::bordered().title(format!(
-        " Graph  ({} nodes / {} edges)  ·  zoom {:.1}x  —  click a node to open it ",
+        " Graph  ({} nodes / {} edges)  ·  zoom {:.1}x · detail: {}{}  —  scroll to zoom ",
         ws.node_count(),
         ws.edge_count(),
         app.explorer.zoom(),
+        tier,
+        elsewhere_note,
     ));
     let canvas_inner = canvas_block.inner(main_area);
     if ws.node_count() == 0 {
@@ -456,8 +685,16 @@ fn render_explorer(frame: &mut Frame, app: &App) {
             .collect();
         let [cmin_x, cmax_x] = padded_bounds(&xs);
         let [cmin_y, cmax_y] = padded_bounds(&ys);
+        // Anchor the zoom on the focus (radial centre) so the concentric rings
+        // stay centred as you zoom; fall back to the cursor when unfocused.
+        let anchor = app
+            .explorer
+            .focus()
+            .and_then(pt)
+            .or_else(|| selected.and_then(pt));
         let ([min_x, max_x], [min_y, max_y]) =
-            app.explorer.view_bounds([cmin_x, cmax_x, cmin_y, cmax_y]);
+            app.explorer
+                .view_bounds_anchored([cmin_x, cmax_x, cmin_y, cmax_y], anchor);
         // Node radius scales with the graph's own size (so nodes stay a sensible
         // on-screen size at any node count) and grows/shrinks with zoom. Capped
         // so it never fills the view; below ~0.7x zoom it collapses to dots.
@@ -479,7 +716,9 @@ fn render_explorer(frame: &mut Frame, app: &App) {
             .filter(|n| pt(&n.id).is_some_and(in_view))
             .count();
 
-        let density_mode = visible_count > DENSITY_THRESHOLD;
+        // Density heatmap only applies in the overview tier; focused tiers show
+        // few enough nodes to draw individually.
+        let density_mode = radius.is_none() && visible_count > DENSITY_THRESHOLD;
 
         // Show the (dimmed) edge web whenever the graph isn't a dense hairball, or
         // the user has zoomed in to inspect — that's exactly when they want to see
@@ -491,6 +730,13 @@ fn render_explorer(frame: &mut Frame, app: &App) {
         let mut web_segs: Vec<(f64, f64, f64, f64, Color)> = Vec::new();
         let mut hot_segs: Vec<(f64, f64, f64, f64, Color)> = Vec::new();
         for e in ws.edges() {
+            // Hide edges touching a node folded away by the detail radius.
+            use crate::tui::explorer::lod::NodeLod;
+            if matches!(app.explorer.lod_for(&e.source), NodeLod::Hidden)
+                || matches!(app.explorer.lod_for(&e.target), NodeLod::Hidden)
+            {
+                continue;
+            }
             let incident = selected == Some(&e.source) || selected == Some(&e.target);
             if !incident && (!show_web || web_segs.len() >= EDGE_DRAW_CAP) {
                 continue;
@@ -524,11 +770,23 @@ fn render_explorer(frame: &mut Frame, app: &App) {
         let node_pts: Vec<(f64, f64, Color)> = if density_mode {
             Vec::new()
         } else {
+            use crate::tui::explorer::lod::NodeLod;
             ws.nodes()
                 .iter()
                 .filter_map(|n| {
+                    let lod = app.explorer.lod_for(&n.id);
+                    if matches!(lod, NodeLod::Hidden) {
+                        return None;
+                    }
                     let (x, y) = pt(&n.id)?;
-                    Some((x, y, app.explorer.node_color(&app.repo, &n.id)))
+                    // Boundary nodes read as faint dots; inner nodes keep their
+                    // degree color.
+                    let color = if matches!(lod, NodeLod::Boundary) {
+                        Color::DarkGray
+                    } else {
+                        app.explorer.node_color(&app.repo, &n.id)
+                    };
+                    Some((x, y, color))
                 })
                 .collect()
         };
@@ -554,6 +812,21 @@ fn render_explorer(frame: &mut Frame, app: &App) {
                     pt(sel).map(|(x, y)| (x, y, abbrev(ws.label(sel).unwrap_or(sel.0.as_str()))))
                 })
                 .into_iter()
+                .collect()
+        } else if radius.is_some() {
+            // Focused tier: label only the focus and full-detail inner nodes
+            // (boundary dots stay unlabeled, carrying just their +N badge).
+            use crate::tui::explorer::lod::NodeLod;
+            ws.nodes()
+                .iter()
+                .filter_map(|n| {
+                    if !matches!(app.explorer.lod_for(&n.id), NodeLod::Full | NodeLod::Focus) {
+                        return None;
+                    }
+                    let (x, y) = pt(&n.id)?;
+                    in_view((x, y))
+                        .then(|| (x, y, abbrev(ws.label(&n.id).unwrap_or(n.id.0.as_str()))))
+                })
                 .collect()
         } else if visible_count <= LABEL_LIMIT {
             ws.nodes()
@@ -587,6 +860,15 @@ fn render_explorer(frame: &mut Frame, app: &App) {
         };
 
         let sel_pt = selected.and_then(pt);
+
+        // "+N" badges on boundary nodes that hide further neighbours.
+        let badge_pts: Vec<(f64, f64, String)> = badges
+            .iter()
+            .filter_map(|(id, n)| {
+                let (x, y) = pt(id)?;
+                in_view((x, y)).then(|| (x, y, format!("+{n}")))
+            })
+            .collect();
 
         let canvas = Canvas::default()
             .block(canvas_block)
@@ -650,6 +932,16 @@ fn render_explorer(frame: &mut Frame, app: &App) {
                         *x,
                         *y,
                         Span::styled(label.clone(), Style::new().fg(Color::White)),
+                    );
+                }
+                for (x, y, badge) in &badge_pts {
+                    ctx.print(
+                        *x,
+                        *y,
+                        Span::styled(
+                            badge.clone(),
+                            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                        ),
                     );
                 }
             });

@@ -156,8 +156,9 @@ graphtatui --config <cfg> tui
 
 - `/` — **fuzzy-find** a node by name (type to filter, `↑`/`↓` to pick, `Enter` to seed)
 - `e` / `i` / `b` — expand outgoing / incoming / both
+- `Enter` — **inspect** the selected node (degree + per-relation breakdown); `m` toggles loaded/global/local counts; **`Tab` switches to a Neighbors list** — `↑/↓` to pick any connected node (even unexpanded ones), `Enter` to hop to it; `Esc` closes
 - `j`/`k` (or `↑`/`↓`) — select · `x` dismiss · `p` pin
-- scroll or `±` / `0` — zoom · arrows — pan · click a node to open it
+- scroll or `±` — **semantic zoom**: tiers from whole-graph overview → 3/2/1 hops around the focused node; `0` resets to overview · arrows — pan · click a node to open it
 - `Tab` — switch between the explorer and the query list
 - `?` — help overlay · `q` — quit
 
@@ -166,6 +167,22 @@ on a perceptual ramp so hubs stand out (truecolor, with a 256-color fallback).
 Relation colors honor `[viz.relation_colors]`. The fuzzy finder makes large
 datasets navigable — on YAGO3-10 you can type `einst` to land on
 `Albert_Einstein` without knowing the exact id.
+
+The layout is **egocentric**: the focused node is pinned at the center and its
+neighborhood relaxes around it with a force-directed pass. To avoid the
+clumping that force layouts fall into from a cold start, the positions are
+**seeded radially by hop-distance** (direct neighbors first, then theirs, …) so
+the relaxation begins already spread out and settles into an organic,
+readable node-link shape rather than a hairball.
+
+Because a terminal cell is coarse, zoom is **semantic**, not just geometric:
+scrolling in tightens a *detail radius* around the focused node (overview →
+3 hops → 2 hops → focus+ring), folding far rings away. A node at the visible
+edge that hides further neighbors shows a `+N` badge, and the title reports the
+active tier — so a million-edge graph stays legible a few hops at a time.
+Expanding (`e`/`i`/`b`) or clicking a node re-centers the rings on it; `j`/`k`
+just moves the cursor without reshuffling. The inspector (`Enter`) shows the full
+per-relation breakdown for whatever you've focused.
 
 ## How it works
 

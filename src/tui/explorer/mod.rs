@@ -2,7 +2,9 @@
 
 pub mod density;
 pub mod layout;
+pub mod lod;
 pub mod palette;
+pub mod radial;
 
 use std::collections::{HashMap, HashSet};
 
@@ -209,10 +211,21 @@ pub struct Explorer {
     zoom: f32,
     pan: layout::Vec2,
     palette: RelationPalette,
+    /// The semantic centre of the view: the node the radial layout and LOD
+    /// distances are computed around. Set when you seed or expand a node (not on
+    /// mere cursor movement), so navigating with j/k doesn't reshuffle the graph.
+    focus: Option<NodeId>,
+    /// BFS hop-distance from the focus over the working-set graph. Rebuilt on
+    /// focus/topology changes, read every frame for LOD.
+    distances: HashMap<NodeId, u32>,
 }
 
-const LAYOUT_RESTART_TEMP: f32 = 6.0;
-const LAYOUT_COOLING: f32 = 0.90;
+// Start hot enough that a node can travel a full ideal-edge-length per step
+// (the old value of 6.0 was below `ideal_len` = 10, so the layout froze before
+// it could open up — the root cause of the clumping), and cool gently so it has
+// time to relax from the radial seed into an organic shape.
+const LAYOUT_RESTART_TEMP: f32 = 12.0;
+const LAYOUT_COOLING: f32 = 0.94;
 const SETTLE_EPSILON: f32 = 0.05;
 
 /// Manual zoom controls (1.0 = fit all content).
@@ -243,6 +256,8 @@ impl Explorer {
             zoom: 1.0,
             pan: layout::Vec2::new(0.0, 0.0),
             palette,
+            focus: None,
+            distances: HashMap::new(),
         }
     }
 
@@ -279,7 +294,8 @@ impl Explorer {
         self.positions
             .entry(node.clone())
             .or_insert(layout::Vec2::new(0.0, 0.0));
-        self.reheat();
+        self.focus = Some(node.clone());
+        self.refocus();
         self.status = if in_dataset {
             format!("Seeded '{}' — e/i/b to expand", node.0)
         } else {
@@ -330,7 +346,9 @@ impl Explorer {
         } else {
             format!("Expanded '{}'", center.0)
         };
-        self.reheat();
+        // Expanding a node re-centres the view on it (radial layout + LOD).
+        self.focus = Some(center);
+        self.refocus();
         truncated
     }
 
@@ -380,12 +398,19 @@ impl Explorer {
             return;
         }
         let ids: Vec<NodeId> = self.ws.nodes().iter().map(|node| node.id.clone()).collect();
-        let pinned: Vec<bool> = ids.iter().map(|id| self.ws.is_pinned(id)).collect();
         let idx: HashMap<NodeId, usize> = ids
             .iter()
             .cloned()
             .enumerate()
             .map(|(i, id)| (id, i))
+            .collect();
+        // Pin the focus at the centre so the neighbourhood arranges organically
+        // around it (egocentric), and respect any user-pinned nodes.
+        let focus_idx = self.focus.as_ref().and_then(|f| idx.get(f).copied());
+        let pinned: Vec<bool> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| self.ws.is_pinned(id) || Some(i) == focus_idx)
             .collect();
         let edges: Vec<(usize, usize)> = self
             .ws
@@ -433,6 +458,128 @@ impl Explorer {
         &self.positions
     }
 
+    /// The semantic focus node (radial centre), if any.
+    pub fn focus(&self) -> Option<&NodeId> {
+        self.focus.as_ref()
+    }
+
+    /// Set the focus to `id` and rebuild distances + radial layout around it.
+    pub fn set_focus(&mut self, id: NodeId) {
+        self.focus = Some(id);
+        self.refocus();
+    }
+
+    /// Rebuild the hop-distance map and the radial layout around the current
+    /// focus. Cheap (≤ cap nodes); call on focus or topology changes, not per
+    /// frame. Builds the undirected adjacency once and reuses it for both.
+    pub fn refocus(&mut self) {
+        self.distances.clear();
+
+        let ids: Vec<NodeId> = self.ws.nodes().iter().map(|n| n.id.clone()).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let idx: HashMap<&NodeId, usize> =
+            ids.iter().enumerate().map(|(i, id)| (id, i)).collect();
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
+        for e in self.ws.edges() {
+            if let (Some(&a), Some(&b)) = (idx.get(&e.source), idx.get(&e.target)) {
+                adj[a].push(b);
+                adj[b].push(a);
+            }
+        }
+
+        let Some(focus_idx) = self.focus.as_ref().and_then(|f| idx.get(f).copied()) else {
+            return;
+        };
+
+        let dist = lod::bfs_distances(ids.len(), focus_idx, &adj);
+        // Radial placement is only the *initial spread*: it seeds the force
+        // layout from a clump-free starting point (nodes already separated by
+        // hop-distance), then relaxation below shapes it into an organic graph.
+        let pos = radial::layout(ids.len(), &dist, &adj, radial::RING_GAP);
+
+        for (i, id) in ids.iter().enumerate() {
+            if let Some(d) = dist[i] {
+                self.distances.insert(id.clone(), d);
+            }
+            self.positions.insert(id.clone(), pos[i]);
+        }
+        self.reheat();
+    }
+
+    /// Remove a node from the working set, keeping the focus valid: if the focus
+    /// itself was dismissed, fall back to the current cursor (or none), then
+    /// rebuild distances + radial layout.
+    pub fn dismiss(&mut self, id: &NodeId) {
+        self.ws.remove_node(id);
+        if self.focus.as_ref() == Some(id) {
+            self.focus = self.ws.selected().cloned();
+        }
+        self.refocus();
+        self.status = format!("Dismissed '{}'", id.0);
+    }
+
+    /// Hop-distance of a node from the focus, if reachable.
+    pub fn distance(&self, id: &NodeId) -> Option<u32> {
+        self.distances.get(id).copied()
+    }
+
+    /// Active detail radius: `None` (overview) when there is no focus, otherwise
+    /// derived from the current zoom factor.
+    pub fn effective_radius(&self) -> Option<u32> {
+        if self.focus.is_none() {
+            None
+        } else {
+            lod::detail_radius(self.zoom)
+        }
+    }
+
+    /// LOD classification for one node under the active radius.
+    pub fn lod_for(&self, id: &NodeId) -> lod::NodeLod {
+        lod::classify(self.distance(id), self.effective_radius())
+    }
+
+    /// Count of unreachable nodes (not connected to the focus in the working
+    /// set), shown as a "+K elsewhere" note in focused tiers.
+    pub fn unreachable_count(&self) -> usize {
+        if self.focus.is_none() {
+            return 0;
+        }
+        self.ws.node_count().saturating_sub(self.distances.len())
+    }
+
+    /// For each boundary node (at distance == radius), the number of distinct
+    /// working-set neighbours hidden just beyond it. Empty in overview.
+    pub fn lod_badges(&self) -> HashMap<NodeId, u32> {
+        let mut badges: HashMap<NodeId, u32> = HashMap::new();
+        let Some(r) = self.effective_radius() else {
+            return badges;
+        };
+        let mut hidden: HashMap<NodeId, HashSet<NodeId>> = HashMap::new();
+        for e in self.ws.edges() {
+            let ds = self.distance(&e.source);
+            let dt = self.distance(&e.target);
+            // Undirected: a boundary endpoint (d == r) whose partner is hidden
+            // (d > r or unreachable) accrues that partner as a hidden neighbour.
+            for (node, here, there, partner) in [
+                (&e.source, ds, dt, &e.target),
+                (&e.target, dt, ds, &e.source),
+            ] {
+                if here == Some(r) {
+                    let partner_hidden = there.is_none_or(|d| d > r);
+                    if partner_hidden {
+                        hidden.entry(node.clone()).or_default().insert(partner.clone());
+                    }
+                }
+            }
+        }
+        for (id, set) in hidden {
+            badges.insert(id, set.len() as u32);
+        }
+        badges
+    }
+
     /// Current zoom factor (1.0 fits the whole graph).
     pub fn zoom(&self) -> f32 {
         self.zoom
@@ -451,6 +598,13 @@ impl Explorer {
         self.pan.y += dy;
     }
 
+    /// Re-centre the view by clearing the pan offset, so the zoom anchor (the
+    /// selected node) sits in the middle again. Called on selection changes so
+    /// moving to a node frames it.
+    pub fn reset_pan(&mut self) {
+        self.pan = layout::Vec2::new(0.0, 0.0);
+    }
+
     /// Reset zoom and pan so the whole graph is framed again.
     pub fn reset_view(&mut self) {
         self.zoom = 1.0;
@@ -458,14 +612,27 @@ impl Explorer {
     }
 
     pub fn view_bounds(&self, content: [f64; 4]) -> ([f64; 2], [f64; 2]) {
+        self.view_bounds_anchored(content, None)
+    }
+
+    /// View window for the canvas. When zoomed in, the window centres on
+    /// `anchor` (the selected node's position) instead of the content centroid,
+    /// so zooming drills into the selection rather than the middle of the graph.
+    /// At zoom 1.0 the whole graph is framed regardless of the anchor.
+    pub fn view_bounds_anchored(
+        &self,
+        content: [f64; 4],
+        anchor: Option<(f64, f64)>,
+    ) -> ([f64; 2], [f64; 2]) {
         let [min_x, max_x, min_y, max_y] = content;
-        let cx = (min_x + max_x) / 2.0;
-        let cy = (min_y + max_y) / 2.0;
+        let centroid = ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0);
         let hx = (max_x - min_x) / 2.0;
         let hy = (max_y - min_y) / 2.0;
         let z = self.zoom as f64;
-        let vcx = cx + self.pan.x as f64;
-        let vcy = cy + self.pan.y as f64;
+        // Only follow the selection once zoomed past the fit-all level.
+        let (fx, fy) = if z > 1.0 { anchor.unwrap_or(centroid) } else { centroid };
+        let vcx = fx + self.pan.x as f64;
+        let vcy = fy + self.pan.y as f64;
         ([vcx - hx / z, vcx + hx / z], [vcy - hy / z, vcy + hy / z])
     }
 }
@@ -710,6 +877,77 @@ mod tests {
             ((xb[0] + xb[1]) / 2.0 - 50.0).abs() < 1e-6,
             "centre preserved"
         );
+    }
+
+    #[test]
+    fn recompute_distances_bfs_over_working_set() {
+        // chain a - b - c - d, focus a
+        let mut ex = Explorer::new();
+        for id in ["a", "b", "c", "d"] {
+            ex.ws.add_node(NodeId(id.into()), id);
+        }
+        ex.ws.add_edge(edge(1, "a", "b"));
+        ex.ws.add_edge(edge(2, "b", "c"));
+        ex.ws.add_edge(edge(3, "c", "d"));
+        ex.set_focus(NodeId("a".into()));
+
+        assert_eq!(ex.distance(&NodeId("a".into())), Some(0));
+        assert_eq!(ex.distance(&NodeId("b".into())), Some(1));
+        assert_eq!(ex.distance(&NodeId("c".into())), Some(2));
+        assert_eq!(ex.distance(&NodeId("d".into())), Some(3));
+    }
+
+    #[test]
+    fn lod_badges_count_hidden_neighbours_at_boundary() {
+        // chain a - b - c - d, focus a, radius 1 (focus+ring): b is the boundary
+        // and hides c, so it carries a "+1" badge.
+        let mut ex = Explorer::new();
+        for id in ["a", "b", "c", "d"] {
+            ex.ws.add_node(NodeId(id.into()), id);
+        }
+        ex.ws.add_edge(edge(1, "a", "b"));
+        ex.ws.add_edge(edge(2, "b", "c"));
+        ex.ws.add_edge(edge(3, "c", "d"));
+        ex.set_focus(NodeId("a".into()));
+        for _ in 0..7 {
+            ex.zoom_in(); // push zoom past 3.5 → radius Some(1)
+        }
+        assert_eq!(ex.effective_radius(), Some(1));
+
+        let badges = ex.lod_badges();
+        assert_eq!(badges.get(&NodeId("b".into())), Some(&1));
+        assert!(!badges.contains_key(&NodeId("a".into())));
+        // c and d are hidden, never boundary, so no badge.
+        assert!(!badges.contains_key(&NodeId("c".into())));
+    }
+
+    #[test]
+    fn no_selection_forces_overview_radius() {
+        let mut ex = Explorer::new();
+        ex.ws.add_node(NodeId("a".into()), "a");
+        for _ in 0..7 {
+            ex.zoom_in();
+        }
+        // Even fully zoomed, with nothing selected we stay in overview.
+        assert_eq!(ex.effective_radius(), None);
+    }
+
+    #[test]
+    fn zoomed_view_centres_on_anchor_not_centroid() {
+        let mut ex = Explorer::new();
+        ex.zoom_in(); // zoom > 1.0 so the anchor is followed
+        // Anchor off-centre from the content centroid (50, 25).
+        let (xb, yb) = ex.view_bounds_anchored([0.0, 100.0, 0.0, 50.0], Some((80.0, 10.0)));
+        assert!(((xb[0] + xb[1]) / 2.0 - 80.0).abs() < 1e-6, "x centre on anchor");
+        assert!(((yb[0] + yb[1]) / 2.0 - 10.0).abs() < 1e-6, "y centre on anchor");
+    }
+
+    #[test]
+    fn anchor_ignored_at_fit_all_zoom() {
+        let ex = Explorer::new(); // zoom == 1.0
+        let (xb, _) = ex.view_bounds_anchored([0.0, 100.0, 0.0, 50.0], Some((80.0, 10.0)));
+        // At fit-all zoom the whole graph is framed regardless of the anchor.
+        assert_eq!(xb, [0.0, 100.0]);
     }
 
     #[test]

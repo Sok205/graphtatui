@@ -2,6 +2,7 @@ pub mod app;
 pub mod color;
 pub mod event;
 pub mod explorer;
+pub mod inspector;
 pub mod search;
 pub mod ui;
 

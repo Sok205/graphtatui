@@ -84,6 +84,12 @@ pub struct App {
 
     // Active fuzzy node finder (Some while the explorer search overlay is open).
     pub node_search: Option<crate::tui::search::NodeFinder>,
+
+    // Open node inspector overlay snapshot (Some while shown).
+    pub inspector: Option<crate::tui::inspector::InspectorData>,
+
+    // Count mode for the inspector; persists across opens.
+    pub count_mode: crate::tui::inspector::CountMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,7 +196,155 @@ impl App {
             needs_redraw: true,
             show_help: false,
             node_search: None,
+            inspector: None,
+            count_mode: crate::tui::inspector::CountMode::default(),
         }
+    }
+
+    /// Toggle the node inspector for the currently selected explorer node.
+    pub fn toggle_inspector(&mut self) {
+        if self.inspector.is_some() {
+            self.close_inspector();
+        } else {
+            self.open_inspector();
+        }
+    }
+
+    /// Build an inspector snapshot for the selected node and show it. Sets a
+    /// status hint and does nothing when nothing is selected or the breakdown
+    /// scan fails.
+    pub fn open_inspector(&mut self) {
+        use crate::queries::{self, RelationCounts};
+        use std::collections::{HashMap, HashSet};
+
+        let Some(node) = self.explorer.ws.selected().cloned() else {
+            self.explorer.status = "Select a node first (j/k)".into();
+            return;
+        };
+        let id = node.0.clone();
+        let label = self
+            .explorer
+            .ws
+            .label(&node)
+            .map(str::to_string)
+            .or_else(|| queries::get_node_label(&self.repo, &id))
+            .unwrap_or_else(|| id.clone());
+
+        let degree = queries::get_degree(&self.repo, &id);
+        let global = match queries::relation_breakdown(&self.repo, &id) {
+            Ok(g) => g,
+            Err(e) => {
+                self.explorer.status = format!("Inspector: {e}");
+                return;
+            }
+        };
+
+        // Local counts from the working set: distinct neighbours per relation,
+        // split by direction, plus the distinct-neighbour total.
+        let mut out: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut inc: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut neighbours: HashSet<String> = HashSet::new();
+        for e in self.explorer.ws.edges() {
+            if e.source == node {
+                out.entry(e.relation.clone())
+                    .or_default()
+                    .insert(e.target.0.clone());
+                neighbours.insert(e.target.0.clone());
+            } else if e.target == node {
+                inc.entry(e.relation.clone())
+                    .or_default()
+                    .insert(e.source.0.clone());
+                neighbours.insert(e.source.0.clone());
+            }
+        }
+        let relations: HashSet<String> = out.keys().chain(inc.keys()).cloned().collect();
+        let local: Vec<RelationCounts> = relations
+            .into_iter()
+            .map(|r| RelationCounts {
+                out: out.get(&r).map_or(0, |s| s.len() as u64),
+                in_: inc.get(&r).map_or(0, |s| s.len() as u64),
+                relation: r,
+            })
+            .collect();
+
+        // Full neighbour list (from the store), so the inspector can hop to any
+        // connected node — even ones not yet pulled into the working set.
+        let neighbor_entries = self.build_neighbor_entries(&id);
+
+        let data = crate::tui::inspector::InspectorData::build(
+            id,
+            label,
+            degree,
+            global,
+            local,
+            neighbours.len() as u64,
+            neighbor_entries,
+        );
+        self.inspector = Some(data);
+    }
+
+    /// Collect the focused node's neighbours from the store as inspector rows:
+    /// successors and predecessors, deduplicated by node, labelled, capped.
+    fn build_neighbor_entries(&self, id: &str) -> Vec<crate::tui::inspector::NeighborEntry> {
+        use crate::models::NodeId;
+        use crate::queries;
+        use std::collections::HashSet;
+        const NEIGHBOR_CAP: usize = 500;
+
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut entries: Vec<crate::tui::inspector::NeighborEntry> = Vec::new();
+
+        let mut push = |edges: Vec<crate::models::Edge>, outgoing: bool, app: &App| {
+            for e in edges {
+                let nid = e.target.0;
+                if !seen.insert(nid.clone()) {
+                    continue;
+                }
+                let label =
+                    queries::get_node_label(&app.repo, &nid).unwrap_or_else(|| nid.clone());
+                let loaded = app.explorer.ws.contains_node(&NodeId(nid.clone()));
+                entries.push(crate::tui::inspector::NeighborEntry {
+                    id: nid,
+                    label,
+                    relation: e.relation,
+                    outgoing,
+                    loaded,
+                });
+            }
+        };
+
+        push(queries::find_successors(&self.repo, id).unwrap_or_default(), true, self);
+        push(queries::find_predecessors(&self.repo, id).unwrap_or_default(), false, self);
+
+        // Group by relation, then label, for a predictable list.
+        entries.sort_by(|a, b| {
+            a.relation
+                .cmp(&b.relation)
+                .then_with(|| a.label.cmp(&b.label))
+        });
+        entries.truncate(NEIGHBOR_CAP);
+        entries
+    }
+
+    /// Navigate to a connected node from the inspector: add it to the working
+    /// set (if absent), focus and expand it, and re-centre the view.
+    pub fn goto_node(&mut self, id: &str) {
+        self.explorer.reset_pan();
+        self.explorer.seed(&self.repo, id);
+        self.explorer
+            .expand_selected(&self.repo, crate::tui::explorer::Dir::Both);
+        self.close_inspector();
+        self.status_msg = format!("Jumped to '{id}'");
+    }
+
+    /// Close the node inspector overlay.
+    pub fn close_inspector(&mut self) {
+        self.inspector = None;
+    }
+
+    /// Cycle the inspector count mode (no-op when the overlay is closed).
+    pub fn cycle_count_mode(&mut self) {
+        self.count_mode = self.count_mode.next();
     }
 
     /// Open the fuzzy node finder, loading the candidate node set on first use.
