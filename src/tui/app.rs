@@ -1,29 +1,10 @@
 use crate::db::GraphRepository;
-use crate::queries::Query;
 use crate::tui::explorer::Explorer;
 use ratatui::layout::Rect;
-use ratatui::widgets::ListState;
 use std::cell::Cell;
-use std::fmt;
 
 /// Working-set size above which the minimap auto-shows.
 pub const MINIMAP_AUTO_NODES: usize = 40;
-
-/// A result row to display in the results panel.
-#[derive(Debug, Clone)]
-pub struct ResultRow {
-    pub label: String,
-    pub id: String,
-}
-
-/// The overall result of executing a query.
-#[derive(Debug, Clone, Default)]
-pub struct QueryResult {
-    pub title: String,
-    pub rows: Vec<ResultRow>,
-    pub error: Option<String>,
-    pub elapsed_ms: f64,
-}
 
 /// What the user is currently doing in the TUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -31,14 +12,6 @@ pub enum InputMode {
     #[default]
     Navigating,
     Editing,
-}
-
-/// Which top-level screen is active.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Screen {
-    #[default]
-    Queries,
-    Explorer,
 }
 
 /// Geometry of the last-rendered explorer canvas, used to hit-test mouse clicks
@@ -55,22 +28,16 @@ pub struct App {
     pub should_quit: bool,
     pub input_mode: InputMode,
 
-    // Query selection list
-    pub query_list_state: ListState,
-    pub query_items: Vec<QueryItem>,
-
-    // Input buffer for node_id argument
+    // Command-palette text (`:`), reused for palette input; Some cursor while open.
     pub input_buffer: String,
     pub cursor_pos: usize,
-
-    // Latest query result
-    pub result: Option<QueryResult>,
+    // Whether the command palette is open.
+    pub palette_open: bool,
 
     // Status / error bar
     pub status_msg: String,
 
-    // Which screen is active, and the graph explorer state.
-    pub screen: Screen,
+    // The graph explorer state.
     pub explorer: Explorer,
 
     // Shared, opened-once database handle.
@@ -112,90 +79,8 @@ pub struct App {
     pub node_load: Option<std::sync::mpsc::Receiver<Vec<(String, String)>>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueryItem {
-    pub label: String,
-    pub query: Query,
-}
-
-impl fmt::Display for QueryItem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.label)
-    }
-}
-
 impl App {
     pub fn new(repo: GraphRepository, cfg: &crate::config::DatasetConfig) -> Self {
-        let query_items = vec![
-            QueryItem {
-                label: "successors".into(),
-                query: Query::Successors,
-            },
-            QueryItem {
-                label: "count-successors".into(),
-                query: Query::CountSuccessors,
-            },
-            QueryItem {
-                label: "predecessors".into(),
-                query: Query::Predecessors,
-            },
-            QueryItem {
-                label: "count-predecessors".into(),
-                query: Query::CountPredecessors,
-            },
-            QueryItem {
-                label: "neighbors".into(),
-                query: Query::Neighbors,
-            },
-            QueryItem {
-                label: "count-neighbors".into(),
-                query: Query::CountNeighbors,
-            },
-            QueryItem {
-                label: "grandchildren".into(),
-                query: Query::Grandchildren,
-            },
-            QueryItem {
-                label: "grandparents".into(),
-                query: Query::Grandparents,
-            },
-            QueryItem {
-                label: "count-nodes".into(),
-                query: Query::CountNodes,
-            },
-            QueryItem {
-                label: "count-no-successors".into(),
-                query: Query::CountNoSuccessors,
-            },
-            QueryItem {
-                label: "count-no-predecessors".into(),
-                query: Query::CountNoPredecessors,
-            },
-            QueryItem {
-                label: "most-neighbors".into(),
-                query: Query::MostNeighbors,
-            },
-            QueryItem {
-                label: "find-similar".into(),
-                query: Query::FindSimilar,
-            },
-            QueryItem {
-                label: "related".into(),
-                query: Query::Related,
-            },
-            QueryItem {
-                label: "debug-nodes".into(),
-                query: Query::DebugNodes,
-            },
-            QueryItem {
-                label: "debug-keys".into(),
-                query: Query::DebugKeys,
-            },
-        ];
-
-        let mut query_list_state = ListState::default();
-        query_list_state.select(Some(0));
-
         let theme = cfg
             .viz
             .theme
@@ -206,13 +91,10 @@ impl App {
         Self {
             should_quit: false,
             input_mode: InputMode::Navigating,
-            query_list_state,
-            query_items,
             input_buffer: String::new(),
             cursor_pos: 0,
-            result: None,
+            palette_open: false,
             status_msg: String::from("Ready"),
-            screen: Screen::default(),
             explorer: Explorer::with_config(cfg),
             repo,
             last_canvas_viewport: Cell::new(None),
@@ -226,6 +108,100 @@ impl App {
             minimap_override: None,
             anim_frame: 0,
             node_load: None,
+        }
+    }
+
+    /// Open the command palette (`:`).
+    pub fn open_palette(&mut self) {
+        self.palette_open = true;
+        self.input_mode = InputMode::Editing;
+        self.clear_input();
+    }
+
+    /// Close the command palette without running anything.
+    pub fn close_palette(&mut self) {
+        self.palette_open = false;
+        self.input_mode = InputMode::Navigating;
+        self.clear_input();
+    }
+
+    /// Parse and execute the current palette line, then close the palette.
+    pub fn run_palette(&mut self) {
+        let line = self.input_buffer.trim().to_string();
+        self.close_palette();
+        if line.is_empty() {
+            return;
+        }
+        match crate::tui::palette::parse(&line) {
+            Ok(cmd) => self.exec_palette(cmd),
+            Err(e) => self.explorer.status = format!("palette: {e}"),
+        }
+    }
+
+    /// Run a parsed palette command, rendering results into the graph.
+    fn exec_palette(&mut self, cmd: crate::tui::palette::Command) {
+        use crate::models::NodeId;
+        use crate::queries;
+        use crate::tui::palette::{Command, Dir, RelFilter};
+
+        self.explorer.clear_highlight();
+        match cmd {
+            Command::Help => self.show_help = true,
+            Command::Seed(n) => {
+                self.explorer.reset_pan();
+                self.explorer.seed(&self.repo, &n);
+            }
+            Command::Path(a, b) => {
+                let ra = queries::resolve_node_id(&a);
+                let rb = queries::resolve_node_id(&b);
+                match queries::check_relation(&self.repo, &ra, &rb) {
+                    Ok(Some(path)) => {
+                        let n = self.explorer.run_path(&self.repo, &path);
+                        self.explorer.status = format!("Path {a} → {b}: {n} node(s)");
+                    }
+                    Ok(None) => {
+                        self.explorer.status = format!("No path between '{a}' and '{b}'");
+                    }
+                    Err(e) => self.explorer.status = format!("path: {e}"),
+                }
+            }
+            Command::Neighbors {
+                node,
+                filters,
+                depth,
+            } => {
+                let target = node
+                    .map(|s| NodeId(queries::resolve_node_id(&s)))
+                    .or_else(|| self.explorer.ws.selected().cloned());
+                match target {
+                    Some(t) => {
+                        let n = self
+                            .explorer
+                            .run_neighbors(&self.repo, t.clone(), &filters, depth);
+                        self.explorer.status = format!("Added {n} node(s) around '{}'", t.0);
+                    }
+                    None => {
+                        self.explorer.status =
+                            "neighbors: give a node id or select one first".into();
+                    }
+                }
+            }
+            Command::Traverse {
+                node,
+                relation,
+                depth,
+            } => {
+                // Traversal along one relation is a single-filter expansion.
+                let t = NodeId(queries::resolve_node_id(&node));
+                let filters = vec![RelFilter {
+                    relation,
+                    dir: Dir::Both,
+                }];
+                let n = self
+                    .explorer
+                    .run_neighbors(&self.repo, t.clone(), &filters, depth);
+                self.explorer.status = format!("Traversed from '{}': {n} node(s)", t.0);
+            }
         }
     }
 
@@ -470,37 +446,6 @@ impl App {
         self.input_mode = InputMode::Navigating;
     }
 
-    /// Get the currently selected query item, if any.
-    pub fn selected_query(&self) -> Option<&QueryItem> {
-        self.query_list_state
-            .selected()
-            .and_then(|i| self.query_items.get(i))
-    }
-
-    /// Move selection up.
-    pub fn select_previous(&mut self) {
-        if self.input_mode != InputMode::Navigating {
-            return;
-        }
-        if let Some(i) = self.query_list_state.selected()
-            && i > 0
-        {
-            self.query_list_state.select(Some(i - 1));
-        }
-    }
-
-    /// Move selection down.
-    pub fn select_next(&mut self) {
-        if self.input_mode != InputMode::Navigating {
-            return;
-        }
-        if let Some(i) = self.query_list_state.selected()
-            && i + 1 < self.query_items.len()
-        {
-            self.query_list_state.select(Some(i + 1));
-        }
-    }
-
     /// Move cursor in input buffer.
     pub fn cursor_left(&mut self) {
         if !self.input_buffer.is_empty() && self.cursor_pos > 0 {
@@ -545,15 +490,5 @@ impl App {
     pub fn clear_input(&mut self) {
         self.input_buffer.clear();
         self.cursor_pos = 0;
-    }
-
-    /// Switch between the query and explorer screens.
-    pub fn toggle_screen(&mut self) {
-        self.screen = match self.screen {
-            Screen::Queries => Screen::Explorer,
-            Screen::Explorer => Screen::Queries,
-        };
-        self.input_mode = InputMode::Navigating;
-        self.clear_input();
     }
 }

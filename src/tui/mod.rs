@@ -3,11 +3,12 @@ pub mod color;
 pub mod event;
 pub mod explorer;
 pub mod inspector;
+pub mod palette;
 pub mod search;
 pub mod theme;
 pub mod ui;
 
-use app::{App, Screen};
+use app::App;
 use event::handle_events;
 use ui::render;
 
@@ -47,7 +48,7 @@ fn run_inner(
     mut app: App,
 ) -> Result<(), Box<dyn std::error::Error>> {
     while !app.should_quit {
-        let settling = app.screen == Screen::Explorer && app.explorer.is_settling();
+        let settling = app.explorer.is_settling();
         if settling {
             app.explorer.layout_tick();
         }
@@ -58,8 +59,7 @@ fn run_inner(
         // Steady ~10fps animation: the focus halo breathes while a node is
         // selected, and a spinner spins while a background load is in flight.
         // The event poll (event.rs) paces this loop to ~100ms when idle here.
-        let animating = (app.screen == Screen::Explorer && app.explorer.ws.selected().is_some())
-            || app.is_loading();
+        let animating = app.explorer.ws.selected().is_some() || app.is_loading();
         if animating {
             app.anim_frame = app.anim_frame.wrapping_add(1);
         }

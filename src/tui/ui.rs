@@ -1,19 +1,15 @@
-use crate::tui::app::{App, CanvasViewport, InputMode, Screen};
+use crate::tui::app::{App, CanvasViewport};
 use crate::tui::explorer::density::DensityGrid;
 use crate::tui::explorer::minimap::Minimap;
 use crate::tui::explorer::stats::WorkingSetStats;
 use crate::tui::theme::Theme;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::canvas::{Canvas, Circle, Line as CanvasLine, Points, Rectangle};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Sparkline, Wrap};
 
-const TITLE_BAR_HEIGHT: u16 = 3;
-const STATUS_BAR_HEIGHT: u16 = 2;
-const LEFT_PANEL_WIDTH: u16 = 30;
-const INPUT_BAR_HEIGHT: u16 = 3;
 const LABEL_LIMIT: usize = 24;
 const DENSITY_THRESHOLD: usize = 600;
 const DENSITY_LEVELS: usize = 8;
@@ -23,11 +19,8 @@ const EDGE_DRAW_CAP: usize = 5000;
 
 pub fn render(frame: &mut Frame, app: &App) {
     let theme = Theme::of(app.theme);
-    match app.screen {
-        Screen::Queries => render_queries(frame, app),
-        Screen::Explorer => render_explorer(frame, app, &theme),
-    }
-    if app.show_stats && app.screen == Screen::Explorer {
+    render_explorer(frame, app, &theme);
+    if app.show_stats {
         render_stats_overlay(frame, &app.explorer, &theme);
     }
     if app.show_help {
@@ -361,15 +354,12 @@ fn abbrev_title(s: &str) -> String {
     }
 }
 
-/// Centered, bordered help popup listing keybindings for the active screen.
-fn render_help_overlay(frame: &mut Frame, app: &App, theme: &Theme) {
-    let common: &[(&str, &str)] = &[
-        ("Tab", "switch Queries / Explorer"),
-        ("?", "toggle this help"),
-        ("q", "quit"),
-    ];
+/// Centered, bordered help popup listing the explorer keybindings and the
+/// command palette.
+fn render_help_overlay(frame: &mut Frame, _app: &App, theme: &Theme) {
     let explorer: &[(&str, &str)] = &[
-        ("/", "search for a node to seed"),
+        ("/", "fuzzy-find a node to seed"),
+        (":", "command palette (query → graph)"),
         ("e / i / b", "expand out / in / both"),
         ("e / Enter on ▣", "open a collapsed group (super-node)"),
         ("j / k  ↑ / ↓", "select prev / next node"),
@@ -384,38 +374,30 @@ fn render_help_overlay(frame: &mut Frame, app: &App, theme: &Theme) {
         ("M", "toggle minimap"),
         ("t", "cycle theme"),
         ("click", "open a node"),
+        ("? / q", "help / quit"),
     ];
-    let queries: &[(&str, &str)] = &[
-        ("j / k  ↑ / ↓", "select query"),
-        ("Enter", "run / enter argument"),
-        ("Esc", "cancel input"),
+    let palette: &[(&str, &str)] = &[
+        ("seed X", "jump to node X"),
+        ("path A B", "shortest path, highlighted"),
+        ("neighbors X via rel> depth 2", "filtered expansion"),
+        ("expand via rel<", "expand the selection, filtered"),
+        ("traverse X rel 3", "follow one relation N hops"),
     ];
-
-    let section = if app.screen == Screen::Explorer {
-        explorer
-    } else {
-        queries
-    };
 
     let mut lines: Vec<Line> = Vec::new();
-    let title = if app.screen == Screen::Explorer {
-        "Explorer"
-    } else {
-        "Queries"
-    };
     lines.push(Line::from(Span::styled(
-        format!("  {title}  "),
+        "  Explorer  ",
         Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
     )));
-    for (k, d) in section {
+    for (k, d) in explorer {
         lines.push(key_help_line(k, d));
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "  General  ",
+        "  Palette (after `:`)  ",
         Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
     )));
-    for (k, d) in common {
+    for (k, d) in palette {
         lines.push(key_help_line(k, d));
     }
     lines.push(Line::from(""));
@@ -424,7 +406,7 @@ fn render_help_overlay(frame: &mut Frame, app: &App, theme: &Theme) {
         Style::new().fg(Color::DarkGray),
     )));
 
-    let width = 48u16.min(frame.area().width.saturating_sub(2));
+    let width = 62u16.min(frame.area().width.saturating_sub(2));
     let height = (lines.len() as u16 + 2).min(frame.area().height.saturating_sub(2));
     let area = centered_rect(width, height, frame.area());
     frame.render_widget(Clear, area);
@@ -527,234 +509,6 @@ fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     Rect::new(x, y, width.min(area.width), height.min(area.height))
 }
 
-fn render_queries(frame: &mut Frame, app: &App) {
-    let area = frame.area();
-
-    let [title_area, main_area, status_area] = Layout::vertical([
-        Constraint::Length(TITLE_BAR_HEIGHT),
-        Constraint::Min(0),
-        Constraint::Length(STATUS_BAR_HEIGHT),
-    ])
-    .areas(area);
-
-    let [left_area, right_area] =
-        Layout::horizontal([Constraint::Length(LEFT_PANEL_WIDTH), Constraint::Min(10)])
-            .areas(main_area);
-
-    let [input_area, results_area] =
-        Layout::vertical([Constraint::Length(INPUT_BAR_HEIGHT), Constraint::Min(0)])
-            .areas(right_area);
-
-    render_title_bar(frame, title_area);
-    render_query_list(frame, left_area, app);
-    render_input_bar(frame, input_area, app);
-    render_results_panel(frame, results_area, app);
-    render_status_bar(frame, status_area, app);
-}
-
-fn render_title_bar(frame: &mut Frame, area: Rect) {
-    let title = Paragraph::new(Line::from(vec![Span::styled(
-        " Graph DB Explorer ",
-        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-    )]))
-    .block(Block::bordered().style(Style::new().fg(Color::Cyan)));
-    frame.render_widget(title, area);
-}
-
-fn render_query_list(frame: &mut Frame, area: Rect, app: &App) {
-    let border_style = if app.input_mode == InputMode::Navigating {
-        Style::new().fg(Color::Yellow)
-    } else {
-        Style::new().fg(Color::DarkGray)
-    };
-    let block = Block::bordered()
-        .title(" Queries ")
-        .border_style(border_style);
-
-    let items: Vec<ListItem> = app
-        .query_items
-        .iter()
-        .map(|q| ListItem::new(Span::raw(q.label.clone())))
-        .collect();
-
-    let list = List::new(items)
-        .block(block)
-        .highlight_style(
-            Style::new()
-                .bg(Color::Blue)
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol("▐ ");
-
-    frame.render_stateful_widget(list, area, &mut app.query_list_state.clone());
-}
-
-fn render_input_bar(frame: &mut Frame, area: Rect, app: &App) {
-    let editing = app.input_mode == InputMode::Editing;
-    let border_style = if editing {
-        Style::new().fg(Color::Yellow)
-    } else {
-        Style::new().fg(Color::DarkGray)
-    };
-    let label = match app.selected_query() {
-        Some(q) => format!(" Input — {} ", q.label),
-        None => " Input ".to_string(),
-    };
-
-    let block = Block::bordered().title(label).border_style(border_style);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    let content = if editing {
-        format!("> {}", app.input_buffer)
-    } else if app.input_buffer.is_empty() {
-        match app.selected_query() {
-            Some(q) => format!("Enter to type — expects {}", query_arg_hint(&q.query)),
-            None => "Press Enter to enter input mode".to_string(),
-        }
-    } else {
-        format!("  {}", app.input_buffer)
-    };
-
-    let style = if editing {
-        Style::new().fg(Color::Yellow)
-    } else {
-        Style::new().fg(Color::DarkGray)
-    };
-    let para = Paragraph::new(Span::styled(content, style));
-    frame.render_widget(para, inner);
-
-    if editing {
-        let visual_width: u16 = app
-            .input_buffer
-            .chars()
-            .take(app.cursor_pos)
-            .map(|c| if c.is_ascii() { 1 } else { 2 })
-            .sum();
-        let x = inner.x + 2 + visual_width;
-        let y = inner.y;
-        if x < inner.x + inner.width {
-            frame.set_cursor_position((x, y));
-        }
-    }
-}
-
-fn render_results_panel(frame: &mut Frame, area: Rect, app: &App) {
-    let block = Block::bordered().title(" Results ");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.height == 0 || inner.width == 0 {
-        return;
-    }
-
-    let Some(result) = &app.result else {
-        let hint = Paragraph::new(vec![
-            Line::from("Select a query and press Enter."),
-            Line::from(""),
-            Line::from(Span::styled(
-                "Workflow:",
-                Style::new().add_modifier(Modifier::BOLD),
-            )),
-            Line::from("  1. Use ↑/↓ (or j/k) to select a query"),
-            Line::from("  2. Press Enter to type a node ID"),
-            Line::from("  3. Press Enter again to execute"),
-            Line::from("  4. Press Esc to go back to the menu"),
-            Line::from("  5. Press q to quit"),
-        ])
-        .style(Style::new().fg(Color::Gray))
-        .wrap(Wrap { trim: false });
-        frame.render_widget(hint, inner);
-        return;
-    };
-
-    let [title_area, body_area, footer_area] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(0),
-        Constraint::Length(1),
-    ])
-    .areas(inner);
-
-    let title = Paragraph::new(Line::from(Span::styled(
-        result.title.as_str(),
-        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-    )))
-    .wrap(Wrap { trim: true });
-    frame.render_widget(title, title_area);
-
-    if let Some(err) = &result.error {
-        let err_para = Paragraph::new(Line::from(Span::styled(
-            err.as_str(),
-            Style::new().fg(Color::Red),
-        )))
-        .wrap(Wrap { trim: true });
-        frame.render_widget(err_para, body_area);
-    } else if result.rows.is_empty() {
-        let empty = Paragraph::new(Span::styled(
-            "(no results)",
-            Style::new().fg(Color::DarkGray),
-        ));
-        frame.render_widget(empty, body_area);
-    } else {
-        let max_rows = body_area.height as usize;
-        let max_len = result.rows.iter().map(|r| r.label.len()).max().unwrap_or(0);
-        let items: Vec<ListItem> = result
-            .rows
-            .iter()
-            .take(max_rows)
-            .map(|r| {
-                let line = format!("{:<width$}  {}", r.label, r.id, width = max_len);
-                ListItem::new(Span::raw(line))
-            })
-            .collect();
-        let list = List::new(items);
-        frame.render_widget(list, body_area);
-    }
-
-    let footer = format!("{} row(s) · {:.2} ms", result.rows.len(), result.elapsed_ms);
-    let footer_para = Paragraph::new(Span::styled(footer, Style::new().fg(Color::Gray)));
-    frame.render_widget(footer_para, footer_area);
-}
-
-fn render_status_bar(frame: &mut Frame, area: Rect, app: &App) {
-    let mode_indicator = match app.input_mode {
-        InputMode::Navigating => "NAV",
-        InputMode::Editing => "INPUT",
-    };
-
-    let hints: Vec<Span> = match app.input_mode {
-        InputMode::Navigating => vec![
-            Span::styled("q: quit", Style::new().fg(Color::Gray)),
-            Span::raw("  "),
-            Span::styled("↑↓/jk: navigate", Style::new().fg(Color::Gray)),
-            Span::raw("  "),
-            Span::styled("Enter: select", Style::new().fg(Color::Gray)),
-            Span::raw("  "),
-            Span::styled("?: help", Style::new().fg(Color::Gray)),
-        ],
-        InputMode::Editing => vec![
-            Span::styled("Enter: run", Style::new().fg(Color::Gray)),
-            Span::raw("  "),
-            Span::styled("Esc: cancel", Style::new().fg(Color::Gray)),
-            Span::raw("  "),
-            Span::styled("←/→: move cursor", Style::new().fg(Color::Gray)),
-        ],
-    };
-
-    let mut status_text: Vec<Span> = vec![
-        Span::styled(format!(" Mode: {} ", mode_indicator), Style::new().bold()),
-        Span::raw(" | "),
-        Span::raw(app.status_msg.as_str()),
-        Span::raw("  |  "),
-    ];
-    status_text.extend(hints);
-
-    let status =
-        Paragraph::new(Line::from(status_text)).block(Block::default().borders(Borders::TOP));
-    frame.render_widget(status, area);
-}
-
 fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
     let area = frame.area();
     let [title_area, main_area, input_area, status_area] = Layout::vertical([
@@ -767,7 +521,7 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
 
     let title = Paragraph::new(Line::from(Span::styled(
         format!(
-            " Graph Explorer  —  Tab: Queries · t: {} theme ",
+            " Graph Explorer  —  / find · : commands · t: {} theme ",
             app.theme.label()
         ),
         Style::new()
@@ -936,9 +690,12 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
                         return None;
                     }
                     let (x, y) = pt(&n.id)?;
-                    // Boundary nodes read as faint dots; inner nodes keep their
-                    // degree color.
-                    let color = if matches!(lod, NodeLod::Boundary) {
+                    // Palette-query results glow in the badge color; boundary
+                    // nodes read as faint dots; inner nodes keep their degree
+                    // color.
+                    let color = if app.explorer.is_highlighted(&n.id) {
+                        theme.badge
+                    } else if matches!(lod, NodeLod::Boundary) {
                         Color::DarkGray
                     } else {
                         app.explorer.node_color(&app.repo, &n.id)
@@ -1240,28 +997,33 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
         }
     }
 
-    // Search input bar (driven by the fuzzy finder while it is open, or a
-    // spinner while the node list loads in the background).
-    let searching = app.node_search.is_some();
-    let input_style = if searching || app.is_loading() {
+    // Bottom bar: the command palette (`:`) when open, else the fuzzy finder /
+    // load spinner / hint.
+    let active = app.palette_open || app.node_search.is_some() || app.is_loading();
+    let input_style = if active {
         Style::new().fg(theme.accent)
     } else {
         Style::new().fg(Color::DarkGray)
     };
-    let input_text = if app.is_loading() {
-        format!(
-            "{} Loading nodes…  (Esc to cancel)",
-            spinner_frame(app.anim_frame)
+    let (input_title, input_text) = if app.palette_open {
+        (" Command ", format!(":{}", app.input_buffer))
+    } else if app.is_loading() {
+        (
+            " Search ",
+            format!(
+                "{} Loading nodes…  (Esc to cancel)",
+                spinner_frame(app.anim_frame)
+            ),
         )
     } else {
         match &app.node_search {
-            Some(finder) => format!("> {}", finder.query),
-            None => "Press / to search".to_string(),
+            Some(finder) => (" Search ", format!("> {}", finder.query)),
+            None => (" Search ", "Press / to search · : for commands".to_string()),
         }
     };
     let input = Paragraph::new(Span::styled(input_text, input_style)).block(
         Block::bordered()
-            .title(" Search ")
+            .title(input_title)
             .border_style(input_style),
     );
     frame.render_widget(input, input_area);
@@ -1337,20 +1099,6 @@ fn toast_color(msg: &str, theme: &Theme) -> Color {
         theme.accent
     } else {
         theme.text
-    }
-}
-
-/// What argument a query expects, shown as a hint in the input bar.
-fn query_arg_hint(q: &crate::queries::Query) -> &'static str {
-    use crate::queries::Query::*;
-    match q {
-        Successors | CountSuccessors | Predecessors | CountPredecessors | Neighbors
-        | CountNeighbors | Grandchildren | Grandparents | FindSimilar => "a node id",
-        Related => "two node ids (node1 node2)",
-        DebugNodes | DebugKeys => "a row limit (number)",
-        Rename => "old-id new-id new-label",
-        CountNodes | CountNoSuccessors | CountNoPredecessors | MostNeighbors
-        | CountSingleNeighbor => "no argument — just Enter",
     }
 }
 
@@ -1463,7 +1211,7 @@ mod repro {
     use crate::config::DatasetConfig;
     use crate::db::{ROCKS_DB_PATH, connect_read_optimized, connect_to_db};
     use crate::models::{NodeId, TripleId};
-    use crate::tui::app::{App, Screen};
+    use crate::tui::app::App;
     use crate::tui::explorer::{Dir, EdgeView};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -1487,7 +1235,6 @@ mod repro {
         let db = connect_to_db(path.to_str().unwrap()).unwrap();
         let cfg = test_cfg();
         let mut app = App::new(crate::db::GraphRepository::new(db), &cfg);
-        app.screen = Screen::Explorer;
 
         // A small star graph plus a super-node so every code path has data.
         app.explorer.ws.add_node(NodeId("hub".into()), "Hub");
@@ -1529,7 +1276,6 @@ mod repro {
         )
         .unwrap();
         let mut app = App::new(crate::db::GraphRepository::new(db), &cfg);
-        app.screen = Screen::Explorer;
         app.explorer.seed(&app.repo, "/c/en/dog");
         eprintln!("seeded: {} nodes", app.explorer.ws.node_count());
         app.explorer.expand_selected(&app.repo, Dir::Both);

@@ -208,8 +208,25 @@ graphtatui --config <cfg> tui
 - scroll or `±` — **semantic zoom**: tiers from whole-graph overview → 3/2/1 hops around the focused node; `0` resets to overview · arrows — pan · click a node to open it
 - `s` — **stats dashboard**: relation mix, degree distribution, and hub/leaf/super counts for everything on the canvas
 - `M` — toggle the **minimap** (auto-shows on large or zoomed-in graphs) · `t` — cycle the **color theme**
-- `Tab` — switch between the explorer and the query list
+- `:` — **command palette**: run a query and have its result render *into the graph* (see below)
 - `?` — help overlay · `q` — quit
+
+### Command palette (`:`)
+
+Press `:` to query without leaving the explorer — results are added to the
+canvas and **highlighted**, not dumped as text:
+
+```
+:seed Albert_Einstein                  jump to a node
+:path Albert_Einstein Niels_Bohr       shortest path, highlighted
+:neighbors Einstein via influences> depth 2   filtered expansion (outgoing)
+:expand via bornIn<,isA                expand the selection, filtered (incoming/both)
+:traverse Einstein influences 2        follow one relation N hops
+```
+
+A relation suffix sets direction: `>` outgoing, `<` incoming, none = both.
+`Esc` clears the highlight. This replaces the old separate query screen; the same
+queries remain available from the CLI (`graphtatui query …`).
 
 The selected node is marked by a gently **breathing halo** so the focus stays
 easy to find. A **minimap** in the bottom-right corner shows the whole working

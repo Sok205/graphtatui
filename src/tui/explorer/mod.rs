@@ -234,7 +234,14 @@ pub struct Explorer {
     /// Previous focus nodes, for back-navigation (`u`). Each focus change pushes
     /// the prior focus so you can retrace your exploration.
     history: Vec<NodeId>,
+    /// Nodes to draw emphasised (e.g. the result of a palette query); cleared on
+    /// the next command or Esc.
+    highlight: HashSet<NodeId>,
 }
+
+/// Max nodes a single palette query may add, to keep a broad filter from
+/// flooding the canvas.
+const PALETTE_ADD_CAP: usize = 200;
 
 /// Cap on the focus-history stack so deep sessions don't grow it unbounded.
 const MAX_HISTORY: usize = 64;
@@ -279,7 +286,182 @@ impl Explorer {
             distances: HashMap::new(),
             supers: HashMap::new(),
             history: Vec::new(),
+            highlight: HashSet::new(),
         }
+    }
+
+    /// Whether a node is in the current highlight set (a palette query result).
+    pub fn is_highlighted(&self, id: &NodeId) -> bool {
+        self.highlight.contains(id)
+    }
+
+    /// Number of highlighted nodes.
+    pub fn highlight_count(&self) -> usize {
+        self.highlight.len()
+    }
+
+    /// Replace the highlight set.
+    pub fn set_highlight(&mut self, nodes: HashSet<NodeId>) {
+        self.highlight = nodes;
+    }
+
+    /// Clear the highlight set (Esc / next command).
+    pub fn clear_highlight(&mut self) {
+        self.highlight.clear();
+    }
+
+    /// Palette `neighbors`/`expand`: pull `node`'s neighbours that match the
+    /// relation filters (empty = all relations) out to `depth` hops, adding them
+    /// to the working set and highlighting the newly added nodes. Returns the
+    /// number added (capped by [`PALETTE_ADD_CAP`]).
+    pub fn run_neighbors(
+        &mut self,
+        repo: &GraphRepository,
+        node: NodeId,
+        filters: &[crate::tui::palette::RelFilter],
+        depth: u32,
+    ) -> usize {
+        if !self.ws.contains_node(&node) {
+            let label = queries::get_node_label(repo, &node.0).unwrap_or_else(|| node.0.clone());
+            self.ws.add_node(node.clone(), label);
+            self.positions
+                .entry(node.clone())
+                .or_insert(layout::Vec2::new(0.0, 0.0));
+        }
+        let mut added: HashSet<NodeId> = HashSet::new();
+        let mut frontier = vec![node.clone()];
+        'outer: for _ in 0..depth.max(1) {
+            let mut next = Vec::new();
+            for cur in &frontier.clone() {
+                for (member, relation, outgoing) in self.filtered_neighbors(repo, cur, filters) {
+                    let nid = NodeId(member);
+                    if nid == *cur {
+                        continue;
+                    }
+                    if self.ws.contains_node(&nid) {
+                        self.add_edge_between(cur, &relation, outgoing, &nid);
+                    } else {
+                        self.add_member(repo, cur, &relation, outgoing, nid.clone());
+                        added.insert(nid.clone());
+                    }
+                    next.push(nid);
+                    if added.len() >= PALETTE_ADD_CAP {
+                        break 'outer;
+                    }
+                }
+            }
+            frontier = next;
+        }
+        self.record_history(&node);
+        self.focus = Some(node);
+        self.refocus();
+        self.set_highlight(added.clone());
+        added.len()
+    }
+
+    /// Palette `path`: add every node of a precomputed path plus the real edges
+    /// connecting consecutive nodes, then highlight the whole path.
+    pub fn run_path(&mut self, repo: &GraphRepository, nodes: &[String]) -> usize {
+        if nodes.is_empty() {
+            return 0;
+        }
+        let ids: Vec<NodeId> = nodes.iter().map(|n| NodeId(n.clone())).collect();
+        for (k, id) in ids.iter().enumerate() {
+            if !self.ws.contains_node(id) {
+                let label = queries::get_node_label(repo, &id.0).unwrap_or_else(|| id.0.clone());
+                self.ws.add_node(id.clone(), label);
+                if k > 0 {
+                    self.place_near(&ids[k - 1], id);
+                } else {
+                    self.positions
+                        .entry(id.clone())
+                        .or_insert(layout::Vec2::new(0.0, 0.0));
+                }
+            }
+        }
+        for w in ids.windows(2) {
+            if let Some((relation, outgoing)) = self.connecting_edge(repo, &w[0], &w[1]) {
+                self.add_edge_between(&w[0], &relation, outgoing, &w[1]);
+            }
+        }
+        self.record_history(&ids[0]);
+        self.focus = Some(ids[0].clone());
+        self.refocus();
+        self.set_highlight(ids.iter().cloned().collect());
+        ids.len()
+    }
+
+    /// Neighbours of `node` matching the relation filters, as
+    /// `(member_id, relation, outgoing)`. Empty filters = every relation, both
+    /// directions.
+    fn filtered_neighbors(
+        &self,
+        repo: &GraphRepository,
+        node: &NodeId,
+        filters: &[crate::tui::palette::RelFilter],
+    ) -> Vec<(String, String, bool)> {
+        let mut out = Vec::new();
+        if filters.is_empty() {
+            for e in queries::find_successors(repo, &node.0).unwrap_or_default() {
+                out.push((e.target.0, e.relation, true));
+            }
+            for e in queries::find_predecessors(repo, &node.0).unwrap_or_default() {
+                out.push((e.target.0, e.relation, false));
+            }
+        } else {
+            for f in filters {
+                let dirs: &[bool] = match f.dir {
+                    crate::tui::palette::Dir::Out => &[true],
+                    crate::tui::palette::Dir::In => &[false],
+                    crate::tui::palette::Dir::Both => &[true, false],
+                };
+                for &outgoing in dirs {
+                    let members =
+                        queries::neighbors_by_relation_dir(repo, &node.0, &f.relation, outgoing)
+                            .unwrap_or_default();
+                    for m in members {
+                        out.push((m, f.relation.clone(), outgoing));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The real edge connecting `u` and `v`, as `(relation, outgoing_from_u)`.
+    fn connecting_edge(
+        &self,
+        repo: &GraphRepository,
+        u: &NodeId,
+        v: &NodeId,
+    ) -> Option<(String, bool)> {
+        for e in queries::find_successors(repo, &u.0).unwrap_or_default() {
+            if e.target == *v {
+                return Some((e.relation, true));
+            }
+        }
+        for e in queries::find_predecessors(repo, &u.0).unwrap_or_default() {
+            if e.target == *v {
+                return Some((e.relation, false));
+            }
+        }
+        None
+    }
+
+    /// Add a real edge between two already-loaded nodes (dedup by synthetic id).
+    fn add_edge_between(&mut self, u: &NodeId, relation: &str, outgoing: bool, v: &NodeId) {
+        let (source, target) = if outgoing {
+            (u.clone(), v.clone())
+        } else {
+            (v.clone(), u.clone())
+        };
+        let tid = aggregate::member_edge_tid(&source.0, relation, &target.0);
+        self.ws.add_edge(EdgeView {
+            triple_id: TripleId::synthetic(tid),
+            source,
+            target,
+            relation: relation.to_string(),
+        });
     }
 
     /// Record a focus change for back-navigation, pushing the current focus when
@@ -1183,6 +1365,33 @@ mod tests {
             ((xb[0] + xb[1]) / 2.0 - 50.0).abs() < 1e-6,
             "centre preserved"
         );
+    }
+
+    #[test]
+    fn palette_neighbors_adds_and_highlights() {
+        // hub has 20 successors via /r/knows; an unfiltered neighbours query adds
+        // them all and highlights the new nodes.
+        let repo = hub_fixture("pal-nbr", 20);
+        let mut ex = Explorer::new();
+        ex.ws.add_node(NodeId("hub".into()), "hub");
+        let added = ex.run_neighbors(&repo, NodeId("hub".into()), &[], 1);
+        assert_eq!(added, 20);
+        assert_eq!(ex.highlight_count(), 20);
+        assert!(ex.is_highlighted(&NodeId("t0".into())));
+        assert_eq!(ex.focus(), Some(&NodeId("hub".into())));
+    }
+
+    #[test]
+    fn palette_path_adds_nodes_and_connecting_edges() {
+        // hub -> t0 exists in the fixture; a 2-node path adds both + the edge.
+        let repo = hub_fixture("pal-path", 5);
+        let mut ex = Explorer::new();
+        let n = ex.run_path(&repo, &["hub".to_string(), "t0".to_string()]);
+        assert_eq!(n, 2);
+        assert_eq!(ex.ws.node_count(), 2);
+        assert_eq!(ex.ws.edge_count(), 1);
+        assert!(ex.is_highlighted(&NodeId("hub".into())));
+        assert!(ex.is_highlighted(&NodeId("t0".into())));
     }
 
     #[test]
