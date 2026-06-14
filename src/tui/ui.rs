@@ -354,7 +354,8 @@ fn render_help_overlay(frame: &mut Frame, app: &App, theme: &Theme) {
         ("e / i / b", "expand out / in / both"),
         ("e / Enter on ▣", "open a collapsed group (super-node)"),
         ("j / k  ↑ / ↓", "select prev / next node"),
-        ("Enter", "inspect node (Tab: neighbors→hop)"),
+        ("Enter", "inspect node (Tab or 1/2: pages)"),
+        ("u / Bksp", "go back (focus history)"),
         ("x", "dismiss selected node"),
         ("p", "pin / unpin selected node"),
         ("+ / -  scroll", "zoom (detail tiers: overview→ring)"),
@@ -1215,16 +1216,21 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
         }
     }
 
-    // Search input bar (driven by the fuzzy finder while it is open).
+    // Search input bar (driven by the fuzzy finder while it is open, or a
+    // spinner while the node list loads in the background).
     let searching = app.node_search.is_some();
-    let input_style = if searching {
-        Style::new().fg(Color::Yellow)
+    let input_style = if searching || app.is_loading() {
+        Style::new().fg(theme.accent)
     } else {
         Style::new().fg(Color::DarkGray)
     };
-    let input_text = match &app.node_search {
-        Some(finder) => format!("> {}", finder.query),
-        None => "Press / to search".to_string(),
+    let input_text = if app.is_loading() {
+        format!("{} Loading nodes…  (Esc to cancel)", spinner_frame(app.anim_frame))
+    } else {
+        match &app.node_search {
+            Some(finder) => format!("> {}", finder.query),
+            None => "Press / to search".to_string(),
+        }
     };
     let input = Paragraph::new(Span::styled(input_text, input_style)).block(
         Block::bordered()
@@ -1244,21 +1250,60 @@ fn render_explorer(frame: &mut Frame, app: &App, theme: &Theme) {
         .focus()
         .map(|f| format!("  |  focus: {}", abbrev(ws.label(f).unwrap_or(f.0.as_str()))))
         .unwrap_or_default();
-    let status = format!(
-        " {}{}  |  {} nodes / {} edges  |  click open · e/i/b expand · scroll/±/0 zoom · Esc overview · ? help · q quit",
-        app.explorer.status,
-        focus_note,
-        ws.node_count(),
-        ws.edge_count(),
-    );
+    let back_hint = if app.explorer.can_go_back() { " · u back" } else { "" };
+    let status_line = Line::from(vec![
+        Span::styled(
+            format!(" {}", app.explorer.status),
+            Style::new()
+                .fg(toast_color(&app.explorer.status, theme))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(
+                "{focus_note}  |  {} nodes / {} edges  |  e/i/b expand · scroll/±/0 zoom · Esc overview{back_hint} · ? help · q quit",
+                ws.node_count(),
+                ws.edge_count(),
+            ),
+            Style::new().fg(theme.dim),
+        ),
+    ]);
     let status_bar =
-        Paragraph::new(Span::raw(status)).block(Block::default().borders(Borders::TOP));
+        Paragraph::new(status_line).block(Block::default().borders(Borders::TOP));
     frame.render_widget(status_bar, status_area);
 }
 
 /// Trim a relation id like `/r/RelatedTo` down to its short form `RelatedTo`.
 fn short_relation(relation: &str) -> &str {
     relation.rsplit('/').next().unwrap_or(relation)
+}
+
+/// One frame of a braille spinner, cycled by the animation counter.
+fn spinner_frame(frame: u64) -> char {
+    const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+    FRAMES[(frame as usize) % FRAMES.len()]
+}
+
+/// Tint a status message by sentiment: red for failures, accent for completed
+/// actions, plain text otherwise — so the status line reads as a toast.
+fn toast_color(msg: &str, theme: &Theme) -> Color {
+    let m = msg.to_ascii_lowercase();
+    if m.contains("fail") || m.contains("error") || m.contains("not found") || m.contains("full")
+    {
+        Color::Red
+    } else if m.starts_with("expanded")
+        || m.starts_with("seeded")
+        || m.starts_with("jumped")
+        || m.starts_with("back")
+        || m.starts_with("reset")
+        || m.starts_with("materialised")
+        || m.starts_with("pinned")
+        || m.starts_with("dismissed")
+        || m.starts_with("theme")
+    {
+        theme.accent
+    } else {
+        theme.text
+    }
 }
 
 /// What argument a query expects, shown as a hint in the input bar.

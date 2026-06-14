@@ -16,7 +16,9 @@ const PULSE_POLL: Duration = Duration::from_millis(100);
 const IDLE_POLL: Duration = Duration::from_millis(250);
 
 pub fn handle_events(app: &mut App) -> bool {
-    let timeout = if app.screen == Screen::Explorer {
+    let timeout = if app.is_loading() {
+        PULSE_POLL
+    } else if app.screen == Screen::Explorer {
         if app.explorer.is_settling() {
             ANIMATING_POLL
         } else if app.explorer.ws.selected().is_some() {
@@ -451,8 +453,13 @@ fn handle_explorer_navigating(app: &mut App, key: KeyEvent) {
         KeyCode::Char('s') => app.toggle_stats(),
         KeyCode::Char('M') => app.toggle_minimap(),
         KeyCode::Char('t') => app.cycle_theme(),
-        // Esc backs out: close the stats panel first, otherwise frame the whole
-        // graph again (the reflexive "get me out of this drill-in").
+        // Step back through the focus history.
+        KeyCode::Char('u') | KeyCode::Backspace => {
+            app.explorer.back();
+        }
+        // Esc backs out: cancel a pending node load, else close the stats panel,
+        // else frame the whole graph again (the reflexive "get me out").
+        KeyCode::Esc if app.is_loading() => app.close_node_search(),
         KeyCode::Esc if app.show_stats => app.show_stats = false,
         KeyCode::Esc => {
             app.explorer.reset_view();
@@ -506,6 +513,16 @@ fn handle_inspector(app: &mut App, key: KeyEvent) {
         KeyCode::Tab => {
             if let Some(d) = app.inspector.as_mut() {
                 d.toggle_view();
+            }
+        }
+        KeyCode::Char('1') => {
+            if let Some(d) = app.inspector.as_mut() {
+                d.view = InspectorView::Relations;
+            }
+        }
+        KeyCode::Char('2') => {
+            if let Some(d) = app.inspector.as_mut() {
+                d.view = InspectorView::Neighbors;
             }
         }
         KeyCode::Char('m') => app.cycle_count_mode(),

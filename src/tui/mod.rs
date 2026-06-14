@@ -52,17 +52,21 @@ fn run_inner(
             app.explorer.layout_tick();
         }
 
-        // Steady ~10fps animation: while a node is selected in the explorer, the
-        // focus halo breathes, so bump the frame counter and redraw each loop.
+        // Swap in the fuzzy finder once a background node load completes.
+        let async_changed = app.poll_async();
+
+        // Steady ~10fps animation: the focus halo breathes while a node is
+        // selected, and a spinner spins while a background load is in flight.
         // The event poll (event.rs) paces this loop to ~100ms when idle here.
-        let animating =
-            app.screen == Screen::Explorer && app.explorer.ws.selected().is_some();
+        let animating = (app.screen == Screen::Explorer
+            && app.explorer.ws.selected().is_some())
+            || app.is_loading();
         if animating {
             app.anim_frame = app.anim_frame.wrapping_add(1);
         }
 
         // Only redraw when something changed or an animation is running.
-        if app.needs_redraw || settling || animating {
+        if app.needs_redraw || settling || animating || async_changed {
             terminal.draw(|frame| render(frame, &app))?;
             app.needs_redraw = false;
         }

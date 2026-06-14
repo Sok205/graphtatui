@@ -106,6 +106,10 @@ pub struct App {
     // Monotonic animation frame counter, advanced by the run loop's steady tick
     // and read for the focus-node pulse.
     pub anim_frame: u64,
+
+    // Pending background node-list load for the fuzzy finder (Some while a worker
+    // thread is scanning the store, so the UI never blocks on a large dataset).
+    pub node_load: Option<std::sync::mpsc::Receiver<Vec<(String, String)>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,6 +225,38 @@ impl App {
             show_stats: false,
             minimap_override: None,
             anim_frame: 0,
+            node_load: None,
+        }
+    }
+
+    /// Whether a background node-list load is in flight.
+    pub fn is_loading(&self) -> bool {
+        self.node_load.is_some()
+    }
+
+    /// If a background node load has finished, build the finder from it. Returns
+    /// true when something changed (so the caller can request a redraw).
+    pub fn poll_async(&mut self) -> bool {
+        let Some(rx) = &self.node_load else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(nodes) => {
+                let finder = crate::tui::search::NodeFinder::new(nodes);
+                self.status_msg =
+                    format!("Search {} nodes — type to filter", finder.candidate_count());
+                self.node_search = Some(finder);
+                self.input_mode = InputMode::Editing;
+                self.node_load = None;
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                // Worker died without sending — drop the pending load.
+                self.status_msg = "Node load failed".into();
+                self.node_load = None;
+                true
+            }
         }
     }
 
@@ -403,18 +439,27 @@ impl App {
         self.count_mode = self.count_mode.next();
     }
 
-    /// Open the fuzzy node finder, loading the candidate node set on first use.
+    /// Open the fuzzy node finder. The candidate set is loaded on a background
+    /// thread (the store can hold 100k+ nodes), so the UI shows a spinner instead
+    /// of freezing; `poll_async` swaps in the finder once it's ready.
     pub fn open_node_search(&mut self) {
-        let nodes = crate::queries::load_all_nodes(&self.repo).unwrap_or_default();
-        let finder = crate::tui::search::NodeFinder::new(nodes);
-        self.status_msg = format!("Search {} nodes — type to filter", finder.candidate_count());
-        self.node_search = Some(finder);
-        self.input_mode = InputMode::Editing;
+        if self.node_search.is_some() || self.node_load.is_some() {
+            return;
+        }
+        let repo = self.repo.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let nodes = crate::queries::load_all_nodes(&repo).unwrap_or_default();
+            let _ = tx.send(nodes);
+        });
+        self.node_load = Some(rx);
+        self.status_msg = "Loading nodes…".into();
     }
 
-    /// Close the fuzzy node finder.
+    /// Close the fuzzy node finder (and cancel any in-flight background load).
     pub fn close_node_search(&mut self) {
         self.node_search = None;
+        self.node_load = None;
         self.input_mode = InputMode::Navigating;
     }
 

@@ -56,6 +56,9 @@ pub fn connect_read_optimized(path: &str) -> Result<DB, rocksdb::Error> {
     DB::open_cf_descriptors(&opts, path, cf_descriptors)
 }
 
+/// Cloning shares the same underlying database handle (cheap `Arc` bump), so a
+/// clone can be moved onto a worker thread for background loads.
+#[derive(Clone)]
 pub struct GraphRepository {
     db: Arc<DB>,
 }

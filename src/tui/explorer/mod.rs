@@ -231,7 +231,13 @@ pub struct Explorer {
     /// Metadata for synthetic super-nodes (relation-aggregated neighbour groups),
     /// keyed by their synthetic node id.
     supers: HashMap<NodeId, aggregate::SuperMeta>,
+    /// Previous focus nodes, for back-navigation (`u`). Each focus change pushes
+    /// the prior focus so you can retrace your exploration.
+    history: Vec<NodeId>,
 }
+
+/// Cap on the focus-history stack so deep sessions don't grow it unbounded.
+const MAX_HISTORY: usize = 64;
 
 // Start hot enough that a node can travel a full ideal-edge-length per step
 // (the old value of 6.0 was below `ideal_len` = 10, so the layout froze before
@@ -272,7 +278,43 @@ impl Explorer {
             focus: None,
             distances: HashMap::new(),
             supers: HashMap::new(),
+            history: Vec::new(),
         }
+    }
+
+    /// Record a focus change for back-navigation, pushing the current focus when
+    /// it differs from the node we're moving to.
+    fn record_history(&mut self, next: &NodeId) {
+        if let Some(cur) = self.focus.clone()
+            && &cur != next
+        {
+            self.history.push(cur);
+            if self.history.len() > MAX_HISTORY {
+                self.history.remove(0);
+            }
+        }
+    }
+
+    /// Go back to the previously focused node still present in the working set,
+    /// re-centring on it. Returns the node, or `None` when history is empty.
+    pub fn back(&mut self) -> Option<NodeId> {
+        while let Some(prev) = self.history.pop() {
+            if self.ws.contains_node(&prev) {
+                self.ws.select(prev.clone());
+                self.focus = Some(prev.clone());
+                self.reset_pan();
+                self.refocus();
+                self.status = format!("Back to '{}'", prev.0);
+                return Some(prev);
+            }
+        }
+        self.status = "No earlier node to go back to".into();
+        None
+    }
+
+    /// Whether there is any back-history to return to.
+    pub fn can_go_back(&self) -> bool {
+        !self.history.is_empty()
     }
 
     /// The relation palette (config overrides + deterministic auto-coloring).
@@ -308,6 +350,7 @@ impl Explorer {
         self.positions
             .entry(node.clone())
             .or_insert(layout::Vec2::new(0.0, 0.0));
+        self.record_history(&node);
         self.focus = Some(node.clone());
         self.refocus();
         self.status = if in_dataset {
@@ -369,6 +412,7 @@ impl Explorer {
             format!("Expanded '{}'", center.0)
         };
         // Expanding a node re-centres the view on it (radial layout + LOD).
+        self.record_history(&center);
         self.focus = Some(center);
         self.refocus();
         collapsed
@@ -419,6 +463,7 @@ impl Explorer {
             self.ws.set_label(super_id, label.clone());
             self.status = format!("Materialised {added} — {label} left");
         }
+        self.record_history(&meta.parent);
         self.focus = Some(meta.parent);
         self.refocus();
     }
@@ -1128,6 +1173,24 @@ mod tests {
             ((xb[0] + xb[1]) / 2.0 - 50.0).abs() < 1e-6,
             "centre preserved"
         );
+    }
+
+    #[test]
+    fn back_navigation_returns_to_prior_focus() {
+        let mut ex = Explorer::new();
+        for id in ["a", "b"] {
+            ex.ws.add_node(NodeId(id.into()), id);
+        }
+        ex.set_focus(NodeId("a".into()));
+        // Move focus a -> b, recording the change.
+        ex.record_history(&NodeId("b".into()));
+        ex.focus = Some(NodeId("b".into()));
+        assert!(ex.can_go_back());
+
+        assert_eq!(ex.back(), Some(NodeId("a".into())));
+        assert_eq!(ex.focus(), Some(&NodeId("a".into())));
+        assert!(!ex.can_go_back(), "history exhausted");
+        assert_eq!(ex.back(), None);
     }
 
     #[test]
