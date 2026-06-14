@@ -271,6 +271,10 @@ impl Explorer {
             return None;
         }
         let resolved = queries::resolve_node_id(trimmed);
+        // A node is in the dataset iff it has a degree record (built for every
+        // node at import). Warn instead of silently seeding a dangling node that
+        // will expand to nothing — usually a sign the wrong --config is open.
+        let in_dataset = queries::get_degree(repo, &resolved).is_some();
         let label = queries::get_node_label(repo, &resolved).unwrap_or_else(|| resolved.clone());
         let node = NodeId(resolved);
         self.ws.add_node(node.clone(), label);
@@ -279,7 +283,14 @@ impl Explorer {
             .entry(node.clone())
             .or_insert(layout::Vec2::new(0.0, 0.0));
         self.reheat();
-        self.status = format!("Seeded '{}'", node.0);
+        self.status = if in_dataset {
+            format!("Seeded '{}' — e/i/b to expand", node.0)
+        } else {
+            format!(
+                "'{}' not found in this dataset (check --config?) — nothing to expand",
+                node.0
+            )
+        };
         Some(node)
     }
 
@@ -477,6 +488,8 @@ impl Default for Explorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::{CF_DEGREES, connect_to_db};
+    use crate::models::NodeDegree;
 
     fn edge(tid: u64, src: &str, tgt: &str) -> EdgeView {
         EdgeView {
@@ -485,6 +498,39 @@ mod tests {
             target: NodeId(tgt.into()),
             relation: "/r/RelatedTo".into(),
         }
+    }
+
+    /// Temp DB whose `degrees` CF knows only node "present".
+    fn seed_fixture(tag: &str) -> GraphRepository {
+        let path = std::env::temp_dir().join(format!("gt-seed-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let db = connect_to_db(path.to_str().unwrap()).unwrap();
+        let cf = db.cf_handle(CF_DEGREES).unwrap();
+        let deg = NodeDegree {
+            successor_count: 1,
+            predecessor_count: 0,
+            unique_neighbor_count: 1,
+        };
+        db.put_cf(cf, b"present", bincode::serialize(&deg).unwrap())
+            .unwrap();
+        GraphRepository::new(db)
+    }
+
+    #[test]
+    fn seed_known_node_reports_ready_to_expand() {
+        let repo = seed_fixture("known");
+        let mut ex = Explorer::new();
+        ex.seed(&repo, "present").expect("seed adds node");
+        assert!(ex.status.contains("Seeded"));
+        assert!(!ex.status.contains("not found"));
+    }
+
+    #[test]
+    fn seed_missing_node_warns_not_found() {
+        let repo = seed_fixture("missing");
+        let mut ex = Explorer::new();
+        ex.seed(&repo, "absent").expect("seed still adds the node");
+        assert!(ex.status.contains("not found"), "status was: {}", ex.status);
     }
 
     #[test]
