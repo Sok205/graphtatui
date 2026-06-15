@@ -12,6 +12,8 @@ is rare is a **terminal-native, zero-setup, single binary** explorer backed by a
 **embedded on-disk store doing lazy expansion** — so it scales past RAM and
 starts instantly. Think `less`/`htop`, but for knowledge graphs.
 
+![graphtatui exploring a knowledge graph: relation-colored edges, a collapsed super-node, the minimap, and the relation legend](docs/prev.png)
+
 > RocksDB is vendored through the `rocksdb` crate — **you do not install RocksDB
 > separately**; it builds when you compile (first build is slow, and needs a
 > `clang`/`libclang` toolchain installed). To skip the C++ build entirely once a
@@ -37,8 +39,11 @@ cargo build --release
 `--config` defaults to `./dataset.toml`, so you can drop a config there and omit
 the flag.
 
-<!-- Demo GIF: regenerate with `vhs docs/demo.tape` (see docs/demo.tape). -->
-<!-- ![graphtatui demo](docs/demo.gif) -->
+The explorer in action — seed a node, expand its neighbourhood, run a `:path`
+query, open the stats dashboard, and cycle themes (regenerate with
+`vhs docs/demo.tape`):
+
+![graphtatui demo](docs/demo.gif)
 
 ### Not sure how your file maps? `peek` it
 
